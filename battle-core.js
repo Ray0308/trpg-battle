@@ -1,0 +1,595 @@
+/*
+ * クトゥルフTRPG 戦闘可視化ページ: 状態操作・ダイス・範囲計算の純粋ロジック。
+ * DOM に依存しないため、ブラウザ (window.BattleCore) と Node (require) の両方で使える。
+ */
+(function (root, factory) {
+  'use strict';
+  var api = factory();
+  if (typeof module === 'object' && module.exports) {
+    module.exports = api;
+  } else {
+    root.BattleCore = api;
+  }
+})(typeof self !== 'undefined' ? self : this, function () {
+  'use strict';
+
+  var STATE_VERSION = 1;
+  var FACTIONS = ['PC', 'NPC', '敵', 'その他'];
+  var METRICS = ['chebyshev', 'manhattan', 'euclid'];
+  var LIMITS = {
+    minCols: 4, maxCols: 60,
+    minRows: 4, maxRows: 60,
+    minCell: 24, maxCell: 120,
+    maxRadius: 60,
+    maxLog: 500,
+    maxDiceTerms: 20,
+    maxDiceCount: 100,
+    maxDiceSides: 1000,
+    maxDiceConst: 100000,
+    maxStat: 9999,
+    minStat: -9999,
+    maxName: 40,
+    maxMemo: 2000,
+    maxImage: 3000000
+  };
+
+  function toInt(value, def, min, max) {
+    var n = typeof value === 'number' ? value : parseInt(value, 10);
+    if (!isFinite(n)) n = def;
+    n = Math.trunc(n);
+    if (n < min) n = min;
+    if (n > max) n = max;
+    return n;
+  }
+
+  function toStr(value, maxLen) {
+    if (value === null || value === undefined) return '';
+    var s = typeof value === 'string' ? value : String(value);
+    return s.length > maxLen ? s.slice(0, maxLen) : s;
+  }
+
+  var idCounter = 0;
+  function genId() {
+    idCounter = (idCounter + 1) % 1679616;
+    return 'p' + Date.now().toString(36) + idCounter.toString(36) + Math.random().toString(36).slice(2, 6);
+  }
+
+  function cellKey(x, y) {
+    return x + ',' + y;
+  }
+
+  function parseCellKey(key) {
+    if (typeof key !== 'string') return null;
+    var m = /^(\d+),(\d+)$/.exec(key);
+    if (!m) return null;
+    return { x: parseInt(m[1], 10), y: parseInt(m[2], 10) };
+  }
+
+  /** 列番号 (0始まり) を A, B, ..., Z, AA, AB ... に変換する。 */
+  function columnLabel(x) {
+    var n = x + 1;
+    var s = '';
+    while (n > 0) {
+      var r = (n - 1) % 26;
+      s = String.fromCharCode(65 + r) + s;
+      n = Math.floor((n - 1) / 26);
+    }
+    return s;
+  }
+
+  function cellLabel(x, y) {
+    return columnLabel(x) + (y + 1);
+  }
+
+  /** 画像として扱ってよい参照か。javascript: 等のスキームは拒否する。 */
+  function isSafeImageSrc(src) {
+    if (typeof src !== 'string') return false;
+    var s = src.trim();
+    if (s === '') return true;
+    if (/^https?:\/\//i.test(s)) return true;
+    if (/^data:image\/(png|jpe?g|gif|webp|svg\+xml);/i.test(s)) return true;
+    // スキームを持たない相対パス (例: assets/koma.png)
+    return !/^[a-z][a-z0-9+.-]*:/i.test(s);
+  }
+
+  function sanitizeImage(src) {
+    var s = toStr(src, LIMITS.maxImage).trim();
+    return isSafeImageSrc(s) ? s : '';
+  }
+
+  function initials(name) {
+    var s = toStr(name, LIMITS.maxName).trim();
+    if (!s) return '?';
+    if (/^[\x20-\x7e]+$/.test(s)) {
+      var words = s.split(/\s+/).filter(Boolean);
+      if (words.length >= 2) return (words[0][0] + words[1][0]).toUpperCase();
+      return s.slice(0, 2).toUpperCase();
+    }
+    return Array.from(s.replace(/\s+/g, '')).slice(0, 2).join('');
+  }
+
+  function normalizeStat(raw, defMax) {
+    var obj = raw && typeof raw === 'object' ? raw : {};
+    var max = toInt(obj.max, defMax, 0, LIMITS.maxStat);
+    var cur = toInt(obj.cur, max, LIMITS.minStat, LIMITS.maxStat);
+    return { cur: cur, max: max };
+  }
+
+  function createPiece(partial, board) {
+    var p = partial && typeof partial === 'object' ? partial : {};
+    var b = board || { cols: LIMITS.maxCols, rows: LIMITS.maxRows };
+    var name = toStr(p.name, LIMITS.maxName).trim();
+    return {
+      id: typeof p.id === 'string' && p.id ? toStr(p.id, 64) : genId(),
+      name: name || '名無し',
+      faction: FACTIONS.indexOf(p.faction) >= 0 ? p.faction : 'その他',
+      dex: toInt(p.dex, 50, 0, 999),
+      hp: normalizeStat(p.hp, 10),
+      mp: normalizeStat(p.mp, 10),
+      san: normalizeStat(p.san, 50),
+      memo: toStr(p.memo, LIMITS.maxMemo),
+      image: sanitizeImage(p.image),
+      x: toInt(p.x, 0, 0, b.cols - 1),
+      y: toInt(p.y, 0, 0, b.rows - 1),
+      hidden: p.hidden === true,
+      casting: p.casting === true,
+      acted: p.acted === true
+    };
+  }
+
+  function createDefaultState() {
+    return {
+      version: STATE_VERSION,
+      board: { cols: 12, rows: 10, cellSize: 56, background: '' },
+      pieces: [],
+      order: [],
+      currentIndex: 0,
+      round: 1,
+      masks: [],
+      warnings: [],
+      range: { show: false, radius: 3, metric: 'chebyshev' },
+      log: []
+    };
+  }
+
+  function normalizeBoard(raw) {
+    var b = raw && typeof raw === 'object' ? raw : {};
+    return {
+      cols: toInt(b.cols, 12, LIMITS.minCols, LIMITS.maxCols),
+      rows: toInt(b.rows, 10, LIMITS.minRows, LIMITS.maxRows),
+      cellSize: toInt(b.cellSize, 56, LIMITS.minCell, LIMITS.maxCell),
+      background: sanitizeImage(b.background)
+    };
+  }
+
+  function normalizeCellList(list, board) {
+    var seen = {};
+    var out = [];
+    if (!Array.isArray(list)) return out;
+    list.forEach(function (key) {
+      var c = parseCellKey(key);
+      if (!c || c.x >= board.cols || c.y >= board.rows) return;
+      var k = cellKey(c.x, c.y);
+      if (seen[k]) return;
+      seen[k] = true;
+      out.push(k);
+    });
+    return out;
+  }
+
+  /** 外部 (localStorage / JSON ファイル / GAS) から来た状態を検証し、欠損を既定値で補う。 */
+  function normalizeState(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      throw new Error('戦闘データの形式が正しくありません');
+    }
+    if (raw.format === 'trpg-battle' && raw.state) raw = raw.state;
+    var state = createDefaultState();
+    state.board = normalizeBoard(raw.board);
+
+    var ids = {};
+    (Array.isArray(raw.pieces) ? raw.pieces : []).forEach(function (p) {
+      if (!p || typeof p !== 'object') return;
+      var piece = createPiece(p, state.board);
+      if (ids[piece.id]) piece.id = genId();
+      ids[piece.id] = true;
+      state.pieces.push(piece);
+    });
+
+    var seenOrder = {};
+    (Array.isArray(raw.order) ? raw.order : []).forEach(function (id) {
+      if (typeof id === 'string' && ids[id] && !seenOrder[id]) {
+        seenOrder[id] = true;
+        state.order.push(id);
+      }
+    });
+    var missing = state.pieces.filter(function (p) { return !seenOrder[p.id]; });
+    stableSortByDex(missing).forEach(function (p) { state.order.push(p.id); });
+
+    state.currentIndex = toInt(raw.currentIndex, 0, 0, Math.max(0, state.order.length - 1));
+    state.round = toInt(raw.round, 1, 1, 99999);
+    state.masks = normalizeCellList(raw.masks, state.board);
+    state.warnings = normalizeCellList(raw.warnings, state.board);
+
+    var r = raw.range && typeof raw.range === 'object' ? raw.range : {};
+    state.range = {
+      show: r.show === true,
+      radius: toInt(r.radius, 3, 0, LIMITS.maxRadius),
+      metric: METRICS.indexOf(r.metric) >= 0 ? r.metric : 'chebyshev'
+    };
+
+    state.log = (Array.isArray(raw.log) ? raw.log : [])
+      .filter(function (e) { return e && typeof e === 'object' && typeof e.text === 'string'; })
+      .slice(-LIMITS.maxLog)
+      .map(function (e) {
+        return {
+          t: typeof e.t === 'number' && isFinite(e.t) ? e.t : 0,
+          type: toStr(e.type, 20) || 'info',
+          text: toStr(e.text, 500)
+        };
+      });
+    return state;
+  }
+
+  function getPiece(state, id) {
+    for (var i = 0; i < state.pieces.length; i++) {
+      if (state.pieces[i].id === id) return state.pieces[i];
+    }
+    return null;
+  }
+
+  function pieceAt(state, x, y, excludeId) {
+    for (var i = 0; i < state.pieces.length; i++) {
+      var p = state.pieces[i];
+      if (p.x === x && p.y === y && p.id !== excludeId) return p;
+    }
+    return null;
+  }
+
+  function findFreeCell(state) {
+    for (var y = 0; y < state.board.rows; y++) {
+      for (var x = 0; x < state.board.cols; x++) {
+        if (!pieceAt(state, x, y)) return { x: x, y: y };
+      }
+    }
+    return { x: 0, y: 0 };
+  }
+
+  function stableSortByDex(pieces) {
+    return pieces
+      .map(function (p, i) { return { p: p, i: i }; })
+      .sort(function (a, b) { return (b.p.dex - a.p.dex) || (a.i - b.i); })
+      .map(function (e) { return e.p; });
+  }
+
+  function currentId(state) {
+    return state.order.length ? state.order[state.currentIndex] || null : null;
+  }
+
+  function currentActor(state) {
+    var id = currentId(state);
+    return id ? getPiece(state, id) : null;
+  }
+
+  function nextActor(state) {
+    if (!state.order.length) return null;
+    return getPiece(state, state.order[(state.currentIndex + 1) % state.order.length]);
+  }
+
+  /** ラウンド2以降、または誰かが行動済みなら戦闘中とみなす。 */
+  function isBattleStarted(state) {
+    return state.round > 1 || state.pieces.some(function (p) { return p.acted; });
+  }
+
+  /** 行動順の変更後に行動中を決め直す。戦闘中は元の行動中の駒を維持し、開始前は先頭を行動中にする。 */
+  function restoreCurrent(state, id) {
+    if (!isBattleStarted(state)) {
+      state.currentIndex = 0;
+      return;
+    }
+    var idx = id ? state.order.indexOf(id) : -1;
+    state.currentIndex = idx >= 0 ? idx : Math.min(state.currentIndex, Math.max(0, state.order.length - 1));
+  }
+
+  /** 行動順を DEX 降順に並べ直す (同値は現在の並び順を維持)。 */
+  function sortOrderByDex(state) {
+    var cur = currentId(state);
+    var inOrder = state.order.map(function (id) { return getPiece(state, id); }).filter(Boolean);
+    state.order = stableSortByDex(inOrder).map(function (p) { return p.id; });
+    restoreCurrent(state, cur);
+    return state.order.slice();
+  }
+
+  function addPiece(state, partial) {
+    var data = Object.assign({}, partial || {});
+    if (data.x === undefined || data.y === undefined) {
+      var free = findFreeCell(state);
+      data.x = free.x;
+      data.y = free.y;
+    }
+    var piece = createPiece(data, state.board);
+    while (getPiece(state, piece.id)) piece.id = genId();
+    state.pieces.push(piece);
+
+    // DEX 降順の位置へ挿入 (同値は後ろ)
+    var insertAt = state.order.length;
+    for (var i = 0; i < state.order.length; i++) {
+      var other = getPiece(state, state.order[i]);
+      if (other && other.dex < piece.dex) { insertAt = i; break; }
+    }
+    var cur = currentId(state);
+    state.order.splice(insertAt, 0, piece.id);
+    restoreCurrent(state, cur);
+    return piece;
+  }
+
+  function removePiece(state, id) {
+    var idx = state.pieces.findIndex(function (p) { return p.id === id; });
+    if (idx < 0) return null;
+    var removed = state.pieces.splice(idx, 1)[0];
+    var oIdx = state.order.indexOf(id);
+    if (oIdx >= 0) {
+      state.order.splice(oIdx, 1);
+      if (oIdx < state.currentIndex) state.currentIndex -= 1;
+      if (state.currentIndex >= state.order.length) state.currentIndex = 0;
+      if (!isBattleStarted(state)) state.currentIndex = 0;
+    }
+    return removed;
+  }
+
+  /** 行動順で 1 つ上 (delta=-1) / 下 (delta=1) と入れ替える。行動中の駒は維持する。 */
+  function moveOrder(state, id, delta) {
+    var i = state.order.indexOf(id);
+    var j = i + delta;
+    if (i < 0 || j < 0 || j >= state.order.length) return false;
+    var cur = currentId(state);
+    var tmp = state.order[i];
+    state.order[i] = state.order[j];
+    state.order[j] = tmp;
+    restoreCurrent(state, cur);
+    return true;
+  }
+
+  /** 現在の行動者を行動済みにして次へ送る。末尾ならラウンドを進める。 */
+  function nextTurn(state) {
+    if (!state.order.length) return null;
+    var from = currentActor(state);
+    if (from) from.acted = true;
+    var idx = state.currentIndex + 1;
+    var newRound = false;
+    if (idx >= state.order.length) {
+      idx = 0;
+      newRound = true;
+      state.round += 1;
+      state.pieces.forEach(function (p) { p.acted = false; });
+    }
+    state.currentIndex = idx;
+    return {
+      fromId: from ? from.id : null,
+      toId: state.order[idx],
+      newRound: newRound,
+      round: state.round
+    };
+  }
+
+  function startNewRound(state) {
+    state.round += 1;
+    state.currentIndex = 0;
+    state.pieces.forEach(function (p) { p.acted = false; });
+    return state.round;
+  }
+
+  function setActive(state, id) {
+    var idx = state.order.indexOf(id);
+    if (idx < 0) return false;
+    state.currentIndex = idx;
+    return true;
+  }
+
+  function movePiece(state, id, x, y) {
+    var p = getPiece(state, id);
+    if (!p) return null;
+    var nx = toInt(x, p.x, 0, state.board.cols - 1);
+    var ny = toInt(y, p.y, 0, state.board.rows - 1);
+    if (nx === p.x && ny === p.y) return null;
+    var from = { x: p.x, y: p.y };
+    p.x = nx;
+    p.y = ny;
+    return { from: from, to: { x: nx, y: ny } };
+  }
+
+  function resizeBoard(state, cols, rows, cellSize) {
+    state.board.cols = toInt(cols, state.board.cols, LIMITS.minCols, LIMITS.maxCols);
+    state.board.rows = toInt(rows, state.board.rows, LIMITS.minRows, LIMITS.maxRows);
+    if (cellSize !== undefined) {
+      state.board.cellSize = toInt(cellSize, state.board.cellSize, LIMITS.minCell, LIMITS.maxCell);
+    }
+    state.pieces.forEach(function (p) {
+      p.x = Math.min(p.x, state.board.cols - 1);
+      p.y = Math.min(p.y, state.board.rows - 1);
+    });
+    state.masks = normalizeCellList(state.masks, state.board);
+    state.warnings = normalizeCellList(state.warnings, state.board);
+  }
+
+  function setCellFlag(list, x, y, on) {
+    var k = cellKey(x, y);
+    var i = list.indexOf(k);
+    if (on && i < 0) { list.push(k); return true; }
+    if (!on && i >= 0) { list.splice(i, 1); return true; }
+    return false;
+  }
+
+  function hasCell(list, x, y) {
+    return list.indexOf(cellKey(x, y)) >= 0;
+  }
+
+  function distance(dx, dy, metric) {
+    dx = Math.abs(dx);
+    dy = Math.abs(dy);
+    if (metric === 'manhattan') return dx + dy;
+    if (metric === 'euclid') return Math.sqrt(dx * dx + dy * dy);
+    return Math.max(dx, dy);
+  }
+
+  /** 中心マスから半径 radius マス以内のマス一覧 (盤面外は除外)。euclid は半マス分の余裕を持たせた円。 */
+  function cellsInRange(cx, cy, radius, cols, rows, metric) {
+    var out = [];
+    var r = Math.max(0, radius | 0);
+    var limit = metric === 'euclid' ? r + 0.5 : r;
+    for (var y = Math.max(0, cy - r); y <= Math.min(rows - 1, cy + r); y++) {
+      for (var x = Math.max(0, cx - r); x <= Math.min(cols - 1, cx + r); x++) {
+        if (distance(x - cx, y - cy, metric) <= limit) out.push({ x: x, y: y });
+      }
+    }
+    return out;
+  }
+
+  function normalizeDiceExpr(expr) {
+    return toStr(expr, 200)
+      .replace(/[０-９]/g, function (c) { return String.fromCharCode(c.charCodeAt(0) - 0xFEE0); })
+      .replace(/[ＤｄD]/g, 'D')
+      .replace(/[＋]/g, '+')
+      .replace(/[－−ー‐]/g, '-')
+      .replace(/\s+/g, '')
+      .toUpperCase();
+  }
+
+  /** "1D6+2", "2D6", "D100", "1D3+1D4-1" 形式を項の配列に分解する。不正な式は Error。 */
+  function parseDice(expr) {
+    var s = normalizeDiceExpr(expr);
+    if (!s) throw new Error('ダイス式を入力してください');
+    var terms = [];
+    var re = /([+-]?)(?:(\d*)D(\d+)|(\d+))/y;
+    var pos = 0;
+    while (pos < s.length) {
+      re.lastIndex = pos;
+      var m = re.exec(s);
+      if (!m || (pos > 0 && !m[1])) throw new Error('ダイス式を解釈できません: ' + s);
+      var sign = m[1] === '-' ? -1 : 1;
+      if (m[3] !== undefined) {
+        var count = m[2] === '' ? 1 : parseInt(m[2], 10);
+        var sides = parseInt(m[3], 10);
+        if (count < 1 || count > LIMITS.maxDiceCount) throw new Error('ダイス個数は1〜' + LIMITS.maxDiceCount + 'で指定してください');
+        if (sides < 1 || sides > LIMITS.maxDiceSides) throw new Error('ダイス面数は1〜' + LIMITS.maxDiceSides + 'で指定してください');
+        terms.push({ sign: sign, count: count, sides: sides });
+      } else {
+        var value = parseInt(m[4], 10);
+        if (value > LIMITS.maxDiceConst) throw new Error('定数が大きすぎます');
+        terms.push({ sign: sign, value: value });
+      }
+      if (terms.length > LIMITS.maxDiceTerms) throw new Error('項が多すぎます');
+      pos = re.lastIndex;
+    }
+    if (!terms.some(function (t) { return t.sides; })) throw new Error('ダイス (例: 1D6) を含めてください');
+    return terms;
+  }
+
+  function termText(t) {
+    return t.sides ? t.count + 'D' + t.sides : String(t.value);
+  }
+
+  /** ダイスを振る。rng は [0,1) を返す関数 (テスト時に差し替え可能)。 */
+  function rollDice(expr, rng) {
+    var random = typeof rng === 'function' ? rng : Math.random;
+    var terms = parseDice(expr);
+    var total = 0;
+    var parts = [];
+    var exprParts = [];
+    var rolls = [];
+    terms.forEach(function (t, i) {
+      var op = t.sign < 0 ? '-' : (i > 0 ? '+' : '');
+      exprParts.push(op + termText(t));
+      if (t.sides) {
+        var r = [];
+        for (var k = 0; k < t.count; k++) {
+          var v = Math.floor(random() * t.sides) + 1;
+          if (v > t.sides) v = t.sides;
+          r.push(v);
+        }
+        var sum = r.reduce(function (a, b) { return a + b; }, 0);
+        total += t.sign * sum;
+        rolls.push(r);
+        parts.push(op + '[' + r.join(',') + ']');
+      } else {
+        total += t.sign * t.value;
+        parts.push(op + t.value);
+      }
+    });
+    var normalized = exprParts.join('');
+    return {
+      expr: normalized,
+      total: total,
+      rolls: rolls,
+      detail: normalized + ' → ' + parts.join('') + ' = ' + total
+    };
+  }
+
+  function addLog(state, type, text, now) {
+    state.log.push({
+      t: typeof now === 'number' ? now : Date.now(),
+      type: type || 'info',
+      text: toStr(text, 500)
+    });
+    if (state.log.length > LIMITS.maxLog) state.log.splice(0, state.log.length - LIMITS.maxLog);
+  }
+
+  /** 直前操作の取り消し用スナップショット履歴 (JSON 文字列で保持)。 */
+  function History(limit) {
+    this.limit = limit || 30;
+    this.stack = [];
+  }
+  History.prototype.push = function (snapshot) {
+    this.stack.push(snapshot);
+    if (this.stack.length > this.limit) this.stack.shift();
+  };
+  History.prototype.pop = function () {
+    return this.stack.length ? this.stack.pop() : null;
+  };
+  History.prototype.canUndo = function () {
+    return this.stack.length > 0;
+  };
+  History.prototype.clear = function () {
+    this.stack = [];
+  };
+
+  return {
+    STATE_VERSION: STATE_VERSION,
+    FACTIONS: FACTIONS,
+    METRICS: METRICS,
+    LIMITS: LIMITS,
+    toInt: toInt,
+    cellKey: cellKey,
+    parseCellKey: parseCellKey,
+    columnLabel: columnLabel,
+    cellLabel: cellLabel,
+    isSafeImageSrc: isSafeImageSrc,
+    sanitizeImage: sanitizeImage,
+    initials: initials,
+    createPiece: createPiece,
+    createDefaultState: createDefaultState,
+    normalizeState: normalizeState,
+    getPiece: getPiece,
+    pieceAt: pieceAt,
+    findFreeCell: findFreeCell,
+    currentActor: currentActor,
+    nextActor: nextActor,
+    isBattleStarted: isBattleStarted,
+    sortOrderByDex: sortOrderByDex,
+    addPiece: addPiece,
+    removePiece: removePiece,
+    moveOrder: moveOrder,
+    nextTurn: nextTurn,
+    startNewRound: startNewRound,
+    setActive: setActive,
+    movePiece: movePiece,
+    resizeBoard: resizeBoard,
+    setCellFlag: setCellFlag,
+    hasCell: hasCell,
+    distance: distance,
+    cellsInRange: cellsInRange,
+    parseDice: parseDice,
+    rollDice: rollDice,
+    addLog: addLog,
+    History: History
+  };
+});

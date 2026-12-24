@@ -1,0 +1,1098 @@
+/*
+ * クトゥルフTRPG 戦闘可視化ページ: 画面描画と操作。
+ * 状態操作のロジックは battle-core.js (window.BattleCore) に置く。
+ */
+(function () {
+  'use strict';
+
+  var C = window.BattleCore;
+  var STORAGE_KEY = 'trpg-battle-state-v1';
+  var SETTINGS_KEY = 'trpg-battle-settings-v1';
+  var PIECE_IMAGE_SIZE = 160;
+  var BG_IMAGE_SIZE = 1600;
+
+  var FACTION_CLASS = { 'PC': 'faction-PC', 'NPC': 'faction-NPC', '敵': 'faction-enemy', 'その他': 'faction-other' };
+  var STAT_LABEL = { hp: 'HP', mp: 'MP', san: 'SAN' };
+
+  var MAGIC_CIRCLE_SVG =
+    '<svg class="magic-circle" viewBox="0 0 100 100" aria-hidden="true">' +
+    '<g fill="none" stroke="#b98cff" stroke-width="1.6">' +
+    '<circle cx="50" cy="50" r="47"/>' +
+    '<circle cx="50" cy="50" r="41" stroke-dasharray="3 3"/>' +
+    '<polygon points="50,9 74,83 12,37 88,37 26,83" stroke-width="1.2"/>' +
+    '</g>' +
+    '<g class="inner" fill="none" stroke="#e0c8ff" stroke-width="1.2">' +
+    '<circle cx="50" cy="50" r="30"/>' +
+    '<polygon points="50,20 76,65 24,65"/>' +
+    '<polygon points="50,80 24,35 76,35"/>' +
+    '</g>' +
+    '</svg>';
+
+  var state = C.createDefaultState();
+  var history = new C.History(30);
+  var settings = { viewMode: 'KP', gasUrl: '', gasId: '', gasKey: '' };
+  var ui = { selectedId: null, tool: 'move', drag: null, stroke: null };
+  var saveTimer = null;
+  var statusTimer = null;
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function el(tag, className, text) {
+    var e = document.createElement(tag);
+    if (className) e.className = className;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+
+  function showStatus(msg, isError) {
+    var box = byId('status-msg');
+    box.textContent = msg;
+    box.classList.toggle('error', !!isError);
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(function () { box.textContent = ''; }, isError ? 8000 : 3000);
+  }
+
+  function isPL() {
+    return settings.viewMode === 'PL';
+  }
+
+  function activeTool() {
+    return isPL() ? 'move' : ui.tool;
+  }
+
+  function selectedPiece() {
+    return ui.selectedId ? C.getPiece(state, ui.selectedId) : null;
+  }
+
+  // ---------- 状態変更・保存 ----------
+
+  /** 取り消し可能な操作を実行する。mutate が false を返した場合は何も記録しない。 */
+  function commit(mutate) {
+    var snapshot = JSON.stringify(state);
+    var result = mutate();
+    if (result === false) return false;
+    history.push(snapshot);
+    afterChange();
+    return result;
+  }
+
+  function afterChange() {
+    if (ui.selectedId && !C.getPiece(state, ui.selectedId)) ui.selectedId = null;
+    renderAll();
+    renderBoardSettings();
+    scheduleSave();
+  }
+
+  function undo() {
+    var snap = history.pop();
+    if (!snap) {
+      showStatus('取り消せる操作がありません');
+      return;
+    }
+    state = C.normalizeState(JSON.parse(snap));
+    C.addLog(state, 'undo', '直前の操作を取り消しました');
+    afterChange();
+    showStatus('直前の操作を取り消しました');
+  }
+
+  function scheduleSave() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(saveLocal, 300);
+  }
+
+  function saveLocal() {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    } catch (e) {
+      showStatus('自動保存に失敗しました（画像が大きすぎる可能性があります）。JSON保存を利用してください。', true);
+    }
+  }
+
+  function saveSettings() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+    } catch (e) { /* 設定保存の失敗は致命的でないため無視 */ }
+  }
+
+  function loadLocal() {
+    try {
+      var s = localStorage.getItem(SETTINGS_KEY);
+      if (s) {
+        var parsed = JSON.parse(s);
+        settings.viewMode = parsed.viewMode === 'PL' ? 'PL' : 'KP';
+        settings.gasUrl = typeof parsed.gasUrl === 'string' ? parsed.gasUrl : '';
+        settings.gasId = typeof parsed.gasId === 'string' ? parsed.gasId : '';
+        settings.gasKey = typeof parsed.gasKey === 'string' ? parsed.gasKey : '';
+      }
+    } catch (e) { /* 壊れた設定は既定値で続行 */ }
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        state = C.normalizeState(JSON.parse(raw));
+        return true;
+      }
+    } catch (e) {
+      showStatus('自動保存データを読み込めなかったため、新しい戦闘で開始しました', true);
+    }
+    return false;
+  }
+
+  function pieceName(p) {
+    return p ? p.name : '―';
+  }
+
+  // ---------- 描画 ----------
+
+  function renderAll() {
+    renderTopbar();
+    renderBoard();
+    renderOrder();
+    renderEditor();
+    renderLog();
+  }
+
+  function renderTopbar() {
+    var cur = C.currentActor(state);
+    var next = C.nextActor(state);
+    byId('round-num').textContent = String(state.round);
+    byId('current-name').textContent = pieceName(cur);
+    byId('next-name').textContent = pieceName(next);
+    byId('btn-next').disabled = state.order.length === 0;
+    byId('btn-undo').disabled = !history.canUndo();
+    document.body.classList.toggle('mode-pl', isPL());
+    document.body.classList.toggle('mode-kp', !isPL());
+    byId('btn-view-toggle').textContent = isPL() ? 'PL表示中' : 'KP表示中';
+  }
+
+  function renderBoard() {
+    var b = state.board;
+    var board = byId('board');
+    board.style.setProperty('--cs', b.cellSize + 'px');
+    board.style.setProperty('--cols', String(b.cols));
+    board.style.setProperty('--rows', String(b.rows));
+    board.className = 'board tool-' + activeTool();
+
+    var bg = byId('board-bg');
+    if (b.background) {
+      if (bg.getAttribute('src') !== b.background) bg.src = b.background;
+      bg.hidden = false;
+    } else {
+      bg.hidden = true;
+      bg.removeAttribute('src');
+    }
+
+    renderRangeLayer();
+    renderPieces();
+    renderCellLayer('warn-layer', state.warnings, 'warn');
+    renderCellLayer('mask-layer', state.masks, 'mask');
+  }
+
+  function placeCell(div, x, y) {
+    var cs = state.board.cellSize;
+    div.style.left = x * cs + 'px';
+    div.style.top = y * cs + 'px';
+  }
+
+  function renderCellLayer(layerId, keys, cls) {
+    var layer = byId(layerId);
+    var frag = document.createDocumentFragment();
+    keys.forEach(function (k) {
+      var c = C.parseCellKey(k);
+      if (!c) return;
+      var div = el('div', 'cell ' + cls);
+      placeCell(div, c.x, c.y);
+      frag.appendChild(div);
+    });
+    layer.replaceChildren(frag);
+  }
+
+  function renderRangeLayer() {
+    var layer = byId('range-layer');
+    var frag = document.createDocumentFragment();
+    var p = selectedPiece();
+    if (state.range.show && p) {
+      C.cellsInRange(p.x, p.y, state.range.radius, state.board.cols, state.board.rows, state.range.metric)
+        .forEach(function (c) {
+          var div = el('div', 'cell range');
+          placeCell(div, c.x, c.y);
+          frag.appendChild(div);
+        });
+    }
+    layer.replaceChildren(frag);
+  }
+
+  function buildToken(p) {
+    var token = el('div', 'token');
+    if (p.image) {
+      var img = document.createElement('img');
+      img.alt = '';
+      img.draggable = false;
+      img.addEventListener('error', function () {
+        token.replaceChildren(el('span', 'initials', C.initials(p.name)));
+      });
+      img.src = p.image;
+      token.appendChild(img);
+    } else {
+      token.appendChild(el('span', 'initials', C.initials(p.name)));
+    }
+    return token;
+  }
+
+  function renderPieces() {
+    var layer = byId('piece-layer');
+    var frag = document.createDocumentFragment();
+    var cur = C.currentActor(state);
+    var cs = state.board.cellSize;
+    state.pieces.forEach(function (p) {
+      if (isPL() && C.hasCell(state.masks, p.x, p.y)) return;
+      var classes = ['piece', FACTION_CLASS[p.faction] || 'faction-other'];
+      if (cur && cur.id === p.id) classes.push('active');
+      if (p.acted) classes.push('acted');
+      if (p.hidden) classes.push('state-hidden');
+      if (p.casting) classes.push('casting');
+      if (p.id === ui.selectedId) classes.push('selected');
+      if (p.hp.max > 0 && p.hp.cur <= 0) classes.push('down');
+      var div = el('div', classes.join(' '));
+      div.dataset.id = p.id;
+      div.style.left = p.x * cs + 'px';
+      div.style.top = p.y * cs + 'px';
+      div.title = p.name + '（' + C.cellLabel(p.x, p.y) + '）';
+      if (p.casting) div.insertAdjacentHTML('beforeend', MAGIC_CIRCLE_SVG);
+      div.appendChild(buildToken(p));
+      if (p.hp.max > 0) {
+        var bar = el('div', 'hpbar');
+        var fill = el('i');
+        var ratio = Math.max(0, Math.min(1, p.hp.cur / p.hp.max));
+        fill.style.width = Math.round(ratio * 100) + '%';
+        if (ratio <= 0) fill.className = 'zero';
+        else if (ratio <= 0.3) fill.className = 'low';
+        bar.appendChild(fill);
+        div.appendChild(bar);
+      }
+      div.appendChild(el('div', 'piece-name', p.name));
+      frag.appendChild(div);
+    });
+    layer.replaceChildren(frag);
+  }
+
+  function renderOrder() {
+    var list = byId('order-list');
+    var frag = document.createDocumentFragment();
+    var cur = C.currentActor(state);
+    state.order.forEach(function (id, i) {
+      var p = C.getPiece(state, id);
+      if (!p) return;
+      var classes = ['order-item', FACTION_CLASS[p.faction] || 'faction-other'];
+      if (cur && cur.id === p.id) classes.push('current');
+      if (p.acted) classes.push('acted');
+      if (p.id === ui.selectedId) classes.push('selected');
+      var li = el('li', classes.join(' '));
+      li.dataset.id = p.id;
+      li.appendChild(el('span', 'ord-no', String(i + 1)));
+      var main = el('span', 'ord-main');
+      main.appendChild(el('span', 'ord-name', p.name + (p.hidden ? '（隠蔽）' : '') + (p.casting ? '（詠唱）' : '')));
+      main.appendChild(el('span', 'ord-stats',
+        'HP ' + p.hp.cur + '/' + p.hp.max + '　MP ' + p.mp.cur + '/' + p.mp.max + '　SAN ' + p.san.cur + '/' + p.san.max));
+      li.appendChild(main);
+      li.appendChild(el('span', 'ord-dex', 'DEX ' + p.dex));
+      var moves = el('span', 'ord-move');
+      var up = el('button', 'btn btn-xs', '▲');
+      up.type = 'button';
+      up.dataset.act = 'up';
+      up.setAttribute('aria-label', p.name + 'を1つ上へ');
+      up.disabled = i === 0;
+      var down = el('button', 'btn btn-xs', '▼');
+      down.type = 'button';
+      down.dataset.act = 'down';
+      down.setAttribute('aria-label', p.name + 'を1つ下へ');
+      down.disabled = i === state.order.length - 1;
+      moves.appendChild(up);
+      moves.appendChild(down);
+      li.appendChild(moves);
+      frag.appendChild(li);
+    });
+    list.replaceChildren(frag);
+    byId('order-empty').hidden = state.order.length > 0;
+  }
+
+  function setFieldValue(id, value) {
+    var input = byId(id);
+    if (input.type === 'checkbox') input.checked = !!value;
+    else input.value = value;
+  }
+
+  function renderEditor() {
+    var p = selectedPiece();
+    byId('editor').hidden = !p;
+    byId('editor-empty').hidden = !!p;
+    if (!p) return;
+    setFieldValue('ed-name', p.name);
+    setFieldValue('ed-faction', p.faction);
+    setFieldValue('ed-dex', p.dex);
+    ['hp', 'mp', 'san'].forEach(function (k) {
+      setFieldValue('ed-' + k + '-cur', p[k].cur);
+      setFieldValue('ed-' + k + '-max', p[k].max);
+    });
+    setFieldValue('ed-hidden', p.hidden);
+    setFieldValue('ed-casting', p.casting);
+    setFieldValue('ed-acted', p.acted);
+    setFieldValue('ed-image', p.image.indexOf('data:') === 0 ? '（ファイルから読み込んだ画像）' : p.image);
+    setFieldValue('ed-memo', p.memo);
+  }
+
+  function formatTime(t) {
+    if (!t) return '--:--';
+    var d = new Date(t);
+    return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2) + ':' + ('0' + d.getSeconds()).slice(-2);
+  }
+
+  function renderLog() {
+    var list = byId('log-list');
+    var frag = document.createDocumentFragment();
+    for (var i = state.log.length - 1; i >= 0; i--) {
+      var e = state.log[i];
+      var li = el('li', 'log-' + e.type);
+      li.appendChild(el('span', 'log-time', formatTime(e.t)));
+      li.appendChild(document.createTextNode(e.text));
+      frag.appendChild(li);
+    }
+    list.replaceChildren(frag);
+  }
+
+  function renderBoardSettings() {
+    byId('cfg-cols').value = state.board.cols;
+    byId('cfg-rows').value = state.board.rows;
+    byId('cfg-cell').value = state.board.cellSize;
+    byId('cfg-bg-url').value = state.board.background.indexOf('data:') === 0 ? '' : state.board.background;
+    byId('range-show').checked = state.range.show;
+    byId('range-radius').value = state.range.radius;
+    byId('range-metric').value = state.range.metric;
+  }
+
+  function renderSettingsForm() {
+    renderBoardSettings();
+    byId('gas-url').value = settings.gasUrl;
+    byId('gas-id').value = settings.gasId;
+    byId('gas-key').value = settings.gasKey;
+  }
+
+  // ---------- 選択 ----------
+
+  function selectPiece(id) {
+    ui.selectedId = id && C.getPiece(state, id) ? id : null;
+    renderBoard();
+    renderOrder();
+    renderEditor();
+  }
+
+  // ---------- 盤面ポインタ操作 ----------
+
+  function cellFromEvent(e) {
+    var rect = byId('board').getBoundingClientRect();
+    var cs = state.board.cellSize;
+    var x = Math.floor((e.clientX - rect.left) / cs);
+    var y = Math.floor((e.clientY - rect.top) / cs);
+    if (x < 0 || y < 0 || x >= state.board.cols || y >= state.board.rows) return null;
+    return { x: x, y: y };
+  }
+
+  function onBoardPointerDown(e) {
+    if (e.button !== undefined && e.button !== 0) return;
+    var tool = activeTool();
+    var pieceEl = e.target.closest ? e.target.closest('.piece') : null;
+
+    if (tool === 'move') {
+      if (pieceEl) startDrag(e, pieceEl);
+      else selectPiece(null);
+      return;
+    }
+
+    var cell = cellFromEvent(e);
+    if (!cell) return;
+    e.preventDefault();
+    if (tool === 'warn') {
+      var on = !C.hasCell(state.warnings, cell.x, cell.y);
+      commit(function () {
+        C.setCellFlag(state.warnings, cell.x, cell.y, on);
+        C.addLog(state, 'warn', (on ? '予告範囲を設置: ' : '予告範囲を解除: ') + C.cellLabel(cell.x, cell.y));
+      });
+      return;
+    }
+    // マスク塗り/消しはドラッグ中のマスをまとめて 1 操作として記録する
+    ui.stroke = { snapshot: JSON.stringify(state), on: tool === 'mask-paint', count: 0, pointerId: e.pointerId };
+    byId('board').setPointerCapture(e.pointerId);
+    paintCell(cell);
+  }
+
+  function paintCell(cell) {
+    if (!ui.stroke || !cell) return;
+    if (C.setCellFlag(state.masks, cell.x, cell.y, ui.stroke.on)) {
+      ui.stroke.count += 1;
+      renderCellLayer('mask-layer', state.masks, 'mask');
+    }
+  }
+
+  function onBoardPointerMove(e) {
+    if (ui.stroke && e.pointerId === ui.stroke.pointerId) {
+      paintCell(cellFromEvent(e));
+    }
+  }
+
+  function onBoardPointerUp(e) {
+    if (!ui.stroke || e.pointerId !== ui.stroke.pointerId) return;
+    var stroke = ui.stroke;
+    ui.stroke = null;
+    if (stroke.count > 0) {
+      history.push(stroke.snapshot);
+      C.addLog(state, 'mask', (stroke.on ? 'マスクを塗りました: ' : 'マスクを消しました: ') + stroke.count + 'マス');
+      afterChange();
+    }
+  }
+
+  function startDrag(e, pieceEl) {
+    var id = pieceEl.dataset.id;
+    var p = C.getPiece(state, id);
+    if (!p) return;
+    e.preventDefault();
+    if (ui.selectedId !== id) {
+      ui.selectedId = id;
+      renderOrder();
+      renderEditor();
+      renderRangeLayer();
+      byId('piece-layer').querySelectorAll('.piece').forEach(function (n) {
+        n.classList.toggle('selected', n.dataset.id === id);
+      });
+    }
+    ui.drag = {
+      id: id,
+      el: pieceEl,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      originLeft: p.x * state.board.cellSize,
+      originTop: p.y * state.board.cellSize,
+      moved: false
+    };
+    pieceEl.setPointerCapture(e.pointerId);
+    pieceEl.classList.add('dragging');
+    pieceEl.addEventListener('pointermove', onDragMove);
+    pieceEl.addEventListener('pointerup', onDragEnd);
+    pieceEl.addEventListener('pointercancel', onDragEnd);
+  }
+
+  function dragTargetCell(d, e) {
+    var cs = state.board.cellSize;
+    var left = d.originLeft + (e.clientX - d.startX);
+    var top = d.originTop + (e.clientY - d.startY);
+    return {
+      left: left,
+      top: top,
+      x: C.toInt(Math.round(left / cs), 0, 0, state.board.cols - 1),
+      y: C.toInt(Math.round(top / cs), 0, 0, state.board.rows - 1)
+    };
+  }
+
+  function onDragMove(e) {
+    var d = ui.drag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    if (Math.abs(e.clientX - d.startX) + Math.abs(e.clientY - d.startY) > 3) d.moved = true;
+    if (!d.moved) return;
+    var t = dragTargetCell(d, e);
+    d.el.style.left = t.left + 'px';
+    d.el.style.top = t.top + 'px';
+    var ind = byId('drop-indicator');
+    placeCell(ind, t.x, t.y);
+    ind.hidden = false;
+  }
+
+  function onDragEnd(e) {
+    var d = ui.drag;
+    if (!d || e.pointerId !== d.pointerId) return;
+    ui.drag = null;
+    d.el.removeEventListener('pointermove', onDragMove);
+    d.el.removeEventListener('pointerup', onDragEnd);
+    d.el.removeEventListener('pointercancel', onDragEnd);
+    d.el.classList.remove('dragging');
+    byId('drop-indicator').hidden = true;
+    if (!d.moved || e.type === 'pointercancel') {
+      renderBoard();
+      return;
+    }
+    var t = dragTargetCell(d, e);
+    var moved = commit(function () {
+      var p = C.getPiece(state, d.id);
+      var r = C.movePiece(state, d.id, t.x, t.y);
+      if (!r) return false;
+      var text = '移動: ' + p.name + ' ' + C.cellLabel(r.from.x, r.from.y) + ' → ' + C.cellLabel(r.to.x, r.to.y);
+      var other = C.pieceAt(state, r.to.x, r.to.y, d.id);
+      if (other) text += '（' + other.name + 'と同じマス）';
+      C.addLog(state, 'move', text);
+      return true;
+    });
+    if (moved === false) renderBoard();
+  }
+
+  // ---------- 行動順 ----------
+
+  function logTurn(info) {
+    if (!info) return;
+    var from = C.getPiece(state, info.fromId);
+    var to = C.getPiece(state, info.toId);
+    C.addLog(state, 'turn', '順送り: ' + pieceName(from) + ' → ' + pieceName(to));
+    if (info.newRound) C.addLog(state, 'round', 'ラウンド' + info.round + '開始');
+  }
+
+  function nextTurn() {
+    if (!state.order.length) return;
+    commit(function () {
+      logTurn(C.nextTurn(state));
+    });
+  }
+
+  function newRound() {
+    commit(function () {
+      var r = C.startNewRound(state);
+      C.addLog(state, 'round', 'ラウンド更新: ラウンド' + r + '開始（先頭: ' + pieceName(C.currentActor(state)) + '）');
+    });
+  }
+
+  function onOrderClick(e) {
+    var li = e.target.closest('.order-item');
+    if (!li) return;
+    var id = li.dataset.id;
+    var btn = e.target.closest('button[data-act]');
+    if (btn) {
+      var delta = btn.dataset.act === 'up' ? -1 : 1;
+      commit(function () {
+        if (!C.moveOrder(state, id, delta)) return false;
+        C.addLog(state, 'order', '行動順変更: ' + C.getPiece(state, id).name + 'を' + (delta < 0 ? '上' : '下') + 'へ');
+      });
+      return;
+    }
+    selectPiece(id);
+  }
+
+  // ---------- 駒の追加・編集 ----------
+
+  function onAddPiece(e) {
+    e.preventDefault();
+    var name = byId('add-name').value.trim();
+    var hpMax = C.toInt(byId('add-hp').value, 10, 0, C.LIMITS.maxStat);
+    var piece = commit(function () {
+      var p = C.addPiece(state, {
+        name: name,
+        faction: byId('add-faction').value,
+        dex: byId('add-dex').value,
+        hp: { cur: hpMax, max: hpMax }
+      });
+      C.addLog(state, 'piece', '駒を追加: ' + p.name + '（' + p.faction + ' / DEX ' + p.dex + '）');
+      return p;
+    });
+    if (piece) {
+      byId('add-name').value = '';
+      selectPiece(piece.id);
+    }
+  }
+
+  function editSelected(mutate) {
+    var id = ui.selectedId;
+    if (!id) return;
+    commit(function () {
+      var p = C.getPiece(state, id);
+      if (!p) return false;
+      return mutate(p);
+    });
+  }
+
+  function onEditorChange(e) {
+    var target = e.target;
+    if (!target || !target.id || target.id === 'ed-image-file') return;
+    var field = target.id;
+    editSelected(function (p) {
+      var m = /^ed-(hp|mp|san)-(cur|max)$/.exec(field);
+      if (m) {
+        var stat = p[m[1]];
+        var min = m[2] === 'max' ? 0 : C.LIMITS.minStat;
+        var v = C.toInt(target.value, stat[m[2]], min, C.LIMITS.maxStat);
+        if (v === stat[m[2]]) { target.value = v; return false; }
+        var old = stat[m[2]];
+        stat[m[2]] = v;
+        C.addLog(state, 'stat', '数値変更: ' + p.name + ' ' + STAT_LABEL[m[1]] + (m[2] === 'max' ? '最大' : '') + ' ' + old + ' → ' + v);
+        return true;
+      }
+      switch (field) {
+        case 'ed-name': {
+          var name = target.value.trim().slice(0, C.LIMITS.maxName);
+          if (!name || name === p.name) { target.value = p.name; return false; }
+          C.addLog(state, 'stat', '名前変更: ' + p.name + ' → ' + name);
+          p.name = name;
+          return true;
+        }
+        case 'ed-faction':
+          if (C.FACTIONS.indexOf(target.value) < 0 || target.value === p.faction) return false;
+          C.addLog(state, 'stat', '陣営変更: ' + p.name + ' ' + p.faction + ' → ' + target.value);
+          p.faction = target.value;
+          return true;
+        case 'ed-dex': {
+          var dex = C.toInt(target.value, p.dex, 0, 999);
+          if (dex === p.dex) { target.value = dex; return false; }
+          C.addLog(state, 'stat', '数値変更: ' + p.name + ' DEX ' + p.dex + ' → ' + dex);
+          p.dex = dex;
+          return true;
+        }
+        case 'ed-hidden':
+          p.hidden = target.checked;
+          C.addLog(state, 'stat', '状態: ' + p.name + (p.hidden ? ' 隠蔽' : ' 隠蔽解除'));
+          return true;
+        case 'ed-casting':
+          p.casting = target.checked;
+          C.addLog(state, 'stat', '状態: ' + p.name + (p.casting ? ' 詠唱開始' : ' 詠唱終了'));
+          return true;
+        case 'ed-acted':
+          p.acted = target.checked;
+          C.addLog(state, 'stat', '状態: ' + p.name + (p.acted ? ' 行動済み' : ' 未行動'));
+          return true;
+        case 'ed-image': {
+          var src = target.value.trim();
+          if (src.indexOf('（') === 0) return false;
+          if (!C.isSafeImageSrc(src)) {
+            showStatus('使用できない画像URLです（http/https または相対パスを指定してください）', true);
+            target.value = p.image;
+            return false;
+          }
+          if (src === p.image) return false;
+          p.image = src;
+          C.addLog(state, 'stat', '駒画像変更: ' + p.name);
+          return true;
+        }
+        case 'ed-memo':
+          if (target.value === p.memo) return false;
+          p.memo = target.value.slice(0, C.LIMITS.maxMemo);
+          C.addLog(state, 'stat', 'メモ更新: ' + p.name);
+          return true;
+        default:
+          return false;
+      }
+    });
+  }
+
+  function onStatButton(e) {
+    var btn = e.target.closest('button[data-delta]');
+    if (!btn) return;
+    var key = btn.closest('.stat-row').dataset.stat;
+    var delta = parseInt(btn.dataset.delta, 10);
+    editSelected(function (p) {
+      var old = p[key].cur;
+      var v = C.toInt(old + delta, old, C.LIMITS.minStat, C.LIMITS.maxStat);
+      if (v === old) return false;
+      p[key].cur = v;
+      C.addLog(state, 'stat', '数値変更: ' + p.name + ' ' + STAT_LABEL[key] + ' ' + old + ' → ' + v);
+      return true;
+    });
+  }
+
+  function deleteSelected() {
+    var p = selectedPiece();
+    if (!p) return;
+    if (!window.confirm('「' + p.name + '」を削除しますか？（元に戻すで復元できます）')) return;
+    commit(function () {
+      C.removePiece(state, p.id);
+      C.addLog(state, 'piece', '駒を削除: ' + p.name);
+    });
+  }
+
+  function setSelectedActive() {
+    var p = selectedPiece();
+    if (!p) return;
+    commit(function () {
+      if (!C.setActive(state, p.id)) return false;
+      C.addLog(state, 'turn', '行動中を変更: ' + p.name);
+    });
+  }
+
+  // ---------- 画像ファイル ----------
+
+  /** 画像ファイルを縮小して data URL にする (localStorage 容量対策)。 */
+  function readImageFile(file, maxSize, mime) {
+    return new Promise(function (resolve, reject) {
+      if (!file || !/^image\//.test(file.type)) {
+        reject(new Error('画像ファイルを選択してください'));
+        return;
+      }
+      var reader = new FileReader();
+      reader.onerror = function () { reject(new Error('ファイルを読み込めませんでした')); };
+      reader.onload = function () {
+        var img = new Image();
+        img.onerror = function () { reject(new Error('画像として読み込めませんでした')); };
+        img.onload = function () {
+          var scale = Math.min(1, maxSize / Math.max(img.width, img.height));
+          var w = Math.max(1, Math.round(img.width * scale));
+          var h = Math.max(1, Math.round(img.height * scale));
+          var canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL(mime, 0.85));
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function onPieceImageFile(e) {
+    var input = e.target;
+    var file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    readImageFile(file, PIECE_IMAGE_SIZE, 'image/png').then(function (dataUrl) {
+      editSelected(function (p) {
+        p.image = dataUrl;
+        C.addLog(state, 'stat', '駒画像変更: ' + p.name + '（ファイル）');
+        return true;
+      });
+    }, function (err) { showStatus(err.message, true); });
+  }
+
+  function onBgFile(e) {
+    var input = e.target;
+    var file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    readImageFile(file, BG_IMAGE_SIZE, 'image/jpeg').then(function (dataUrl) {
+      commit(function () {
+        state.board.background = dataUrl;
+        C.addLog(state, 'board', '背景画像を変更（ファイル）');
+      });
+    }, function (err) { showStatus(err.message, true); });
+  }
+
+  // ---------- 盤面設定・マスク・射程 ----------
+
+  function onBoardForm(e) {
+    e.preventDefault();
+    commit(function () {
+      var b = state.board;
+      var before = b.cols + '×' + b.rows + ' / ' + b.cellSize + 'px';
+      C.resizeBoard(state, byId('cfg-cols').value, byId('cfg-rows').value, byId('cfg-cell').value);
+      var after = b.cols + '×' + b.rows + ' / ' + b.cellSize + 'px';
+      if (before === after) return false;
+      C.addLog(state, 'board', '盤面変更: ' + before + ' → ' + after);
+    });
+    renderBoardSettings();
+  }
+
+  function applyBgUrl() {
+    var src = byId('cfg-bg-url').value.trim();
+    if (!C.isSafeImageSrc(src)) {
+      showStatus('使用できない画像URLです（http/https または相対パスを指定してください）', true);
+      return;
+    }
+    commit(function () {
+      if (src === state.board.background) return false;
+      state.board.background = src;
+      C.addLog(state, 'board', src ? '背景画像を変更' : '背景画像を解除');
+    });
+  }
+
+  function clearBg() {
+    byId('cfg-bg-url').value = '';
+    commit(function () {
+      if (!state.board.background) return false;
+      state.board.background = '';
+      C.addLog(state, 'board', '背景画像を解除');
+    });
+  }
+
+  function fillMasks() {
+    commit(function () {
+      var before = state.masks.length;
+      state.masks = [];
+      for (var y = 0; y < state.board.rows; y++) {
+        for (var x = 0; x < state.board.cols; x++) state.masks.push(C.cellKey(x, y));
+      }
+      if (before === state.masks.length) return false;
+      C.addLog(state, 'mask', '全マスをマスク');
+    });
+  }
+
+  function clearList(key, text) {
+    commit(function () {
+      if (!state[key].length) return false;
+      state[key] = [];
+      C.addLog(state, key === 'masks' ? 'mask' : 'warn', text);
+    });
+  }
+
+  function onRangeChange() {
+    state.range.show = byId('range-show').checked;
+    state.range.radius = C.toInt(byId('range-radius').value, state.range.radius, 0, C.LIMITS.maxRadius);
+    state.range.metric = C.METRICS.indexOf(byId('range-metric').value) >= 0 ? byId('range-metric').value : 'chebyshev';
+    if (state.range.show && !selectedPiece()) showStatus('射程の中心にする駒を選択してください');
+    renderRangeLayer();
+    scheduleSave();
+  }
+
+  function onToolChange(e) {
+    if (e.target.name !== 'tool') return;
+    ui.tool = e.target.value;
+    renderBoard();
+  }
+
+  // ---------- ダイス ----------
+
+  function roll(expr) {
+    var box = byId('dice-result');
+    var result;
+    try {
+      result = C.rollDice(expr);
+    } catch (err) {
+      box.className = 'dice-result error';
+      box.textContent = err.message;
+      return;
+    }
+    var label = byId('dice-label').value.trim().slice(0, 40);
+    box.className = 'dice-result';
+    box.replaceChildren(
+      el('span', 'total', String(result.total)),
+      document.createTextNode('　' + (label ? label + '：' : '') + result.detail)
+    );
+    commit(function () {
+      C.addLog(state, 'dice', 'ダイス: ' + (label ? label + ' ' : '') + result.detail);
+    });
+  }
+
+  // ---------- 保存・読込 ----------
+
+  function timestamp() {
+    var d = new Date();
+    function p2(n) { return ('0' + n).slice(-2); }
+    return d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '-' + p2(d.getHours()) + p2(d.getMinutes());
+  }
+
+  function download(filename, text, mime) {
+    var blob = new Blob([text], { type: mime });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  function exportJson() {
+    var data = { format: 'trpg-battle', version: C.STATE_VERSION, exportedAt: new Date().toISOString(), state: state };
+    download('trpg-battle-' + timestamp() + '.json', JSON.stringify(data, null, 2), 'application/json');
+    showStatus('JSONファイルを書き出しました');
+  }
+
+  function replaceState(newState, logText) {
+    ui.selectedId = null;
+    commit(function () {
+      state = newState;
+      C.addLog(state, 'info', logText);
+    });
+  }
+
+  function importJsonFile(e) {
+    var input = e.target;
+    var file = input.files && input.files[0];
+    input.value = '';
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onerror = function () { showStatus('ファイルを読み込めませんでした', true); };
+    reader.onload = function () {
+      var loaded;
+      try {
+        loaded = C.normalizeState(JSON.parse(reader.result));
+      } catch (err) {
+        showStatus('JSONを読み込めませんでした: ' + err.message, true);
+        return;
+      }
+      replaceState(loaded, 'JSON読み込み: ' + file.name);
+      showStatus('「' + file.name + '」を読み込みました（元に戻すで読込前に戻せます）');
+    };
+    reader.readAsText(file);
+  }
+
+  function exportLogText() {
+    var lines = state.log.map(function (e) {
+      return '[' + new Date(e.t || 0).toLocaleString('ja-JP') + '] ' + e.text;
+    });
+    download('trpg-battle-log-' + timestamp() + '.txt', lines.join('\r\n'), 'text/plain');
+  }
+
+  function resetAll() {
+    if (!window.confirm('盤面・駒・ログをすべて消去して新しい戦闘を始めますか？（元に戻すで復元できます）')) return;
+    var fresh = C.createDefaultState();
+    fresh.board = Object.assign({}, state.board);
+    replaceState(fresh, '新しい戦闘を開始');
+  }
+
+  // ---------- GAS 連携 ----------
+
+  function readGasForm() {
+    settings.gasUrl = byId('gas-url').value.trim();
+    settings.gasId = byId('gas-id').value.trim();
+    settings.gasKey = byId('gas-key').value;
+    saveSettings();
+    if (!/^https:\/\//i.test(settings.gasUrl)) throw new Error('GAS ウェブアプリURL（https://…/exec）を入力してください');
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(settings.gasId)) throw new Error('戦闘IDは半角英数字・_・- の64文字以内で入力してください');
+  }
+
+  function setGasStatus(msg) {
+    byId('gas-status').textContent = msg;
+  }
+
+  /** Content-Type を指定せず文字列を送る (text/plain 扱いでプリフライト不要) */
+  function gasRequest(body) {
+    return fetch(settings.gasUrl, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        return res.json();
+      })
+      .then(function (json) {
+        if (!json || json.ok !== true) {
+          var detail = json && json.error ? String(json.error) : '不明な応答';
+          if (json && typeof json.message === 'string' && json.message) detail += '（' + json.message + '）';
+          throw new Error(detail);
+        }
+        return json;
+      });
+  }
+
+  function gasSave() {
+    try { readGasForm(); } catch (err) { setGasStatus(err.message); return; }
+    setGasStatus('保存中…');
+    gasRequest({ action: 'save', id: settings.gasId, key: settings.gasKey, state: state })
+      .then(function (res) {
+        setGasStatus('保存しました（版 ' + res.revision + ' / ' + res.updatedAt + '）');
+      })
+      .catch(function (err) { setGasStatus('保存に失敗しました: ' + err.message); });
+  }
+
+  function gasLoad() {
+    try { readGasForm(); } catch (err) { setGasStatus(err.message); return; }
+    setGasStatus('読込中…');
+    gasRequest({ action: 'load', id: settings.gasId, key: settings.gasKey })
+      .then(function (res) {
+        var loaded = C.normalizeState(res.state);
+        replaceState(loaded, 'スプレッドシートから読込: ' + settings.gasId + '（版 ' + res.revision + '）');
+        setGasStatus('読み込みました（版 ' + res.revision + ' / ' + res.updatedAt + '）');
+      })
+      .catch(function (err) { setGasStatus('読込に失敗しました: ' + err.message); });
+  }
+
+  // ---------- 初期化 ----------
+
+  function isTypingTarget(t) {
+    if (!t) return false;
+    if (t.tagName === 'INPUT') return !/^(checkbox|radio|button|submit|file)$/.test(t.type);
+    return t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable;
+  }
+
+  function bind() {
+    byId('btn-next').addEventListener('click', nextTurn);
+    byId('btn-undo').addEventListener('click', undo);
+    byId('btn-save-json').addEventListener('click', exportJson);
+    byId('btn-load-json').addEventListener('click', function () { byId('file-json').click(); });
+    byId('file-json').addEventListener('change', importJsonFile);
+    byId('btn-view-toggle').addEventListener('click', function () {
+      settings.viewMode = isPL() ? 'KP' : 'PL';
+      saveSettings();
+      renderAll();
+      showStatus(isPL() ? 'PL表示: マスク部分は完全に隠れます' : 'KP表示: マスクは半透明で表示されます');
+    });
+
+    var board = byId('board');
+    board.addEventListener('pointerdown', onBoardPointerDown);
+    board.addEventListener('pointermove', onBoardPointerMove);
+    board.addEventListener('pointerup', onBoardPointerUp);
+    board.addEventListener('pointercancel', onBoardPointerUp);
+
+    byId('toolbar').addEventListener('change', function (e) {
+      if (e.target.name === 'tool') onToolChange(e);
+      else if (/^range-/.test(e.target.id)) onRangeChange();
+    });
+    byId('btn-mask-fill').addEventListener('click', fillMasks);
+    byId('btn-mask-clear').addEventListener('click', function () { clearList('masks', 'マスクを全消去'); });
+    byId('btn-warn-clear').addEventListener('click', function () { clearList('warnings', '予告範囲を全消去'); });
+
+    byId('btn-sort-dex').addEventListener('click', function () {
+      commit(function () {
+        var before = state.order.join('|');
+        C.sortOrderByDex(state);
+        if (before === state.order.join('|')) return false;
+        C.addLog(state, 'order', '行動順をDEX順に並べ替え');
+      });
+    });
+    byId('btn-new-round').addEventListener('click', newRound);
+    byId('order-list').addEventListener('click', onOrderClick);
+
+    byId('add-form').addEventListener('submit', onAddPiece);
+    var editor = byId('editor');
+    editor.addEventListener('submit', function (e) { e.preventDefault(); });
+    editor.addEventListener('change', onEditorChange);
+    editor.addEventListener('click', onStatButton);
+    byId('ed-image-file').addEventListener('change', onPieceImageFile);
+    byId('ed-image-clear').addEventListener('click', function () {
+      editSelected(function (p) {
+        if (!p.image) return false;
+        p.image = '';
+        C.addLog(state, 'stat', '駒画像を解除: ' + p.name);
+        return true;
+      });
+    });
+    byId('ed-delete').addEventListener('click', deleteSelected);
+    byId('ed-set-active').addEventListener('click', setSelectedActive);
+
+    byId('btn-d100').addEventListener('click', function () { roll('1D100'); });
+    byId('btn-roll').addEventListener('click', function () { roll(byId('dice-expr').value); });
+    byId('dice-expr').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); roll(byId('dice-expr').value); }
+    });
+    document.querySelector('.quick-dice').addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-dice]');
+      if (b) roll(b.dataset.dice);
+    });
+
+    byId('btn-log-export').addEventListener('click', exportLogText);
+    byId('btn-log-clear').addEventListener('click', function () {
+      if (!state.log.length) return;
+      if (!window.confirm('ログをすべて消去しますか？（元に戻すで復元できます）')) return;
+      commit(function () { state.log = []; });
+    });
+
+    byId('board-form').addEventListener('submit', onBoardForm);
+    byId('btn-bg-apply').addEventListener('click', applyBgUrl);
+    byId('cfg-bg-file').addEventListener('change', onBgFile);
+    byId('btn-bg-clear').addEventListener('click', clearBg);
+    byId('btn-reset-all').addEventListener('click', resetAll);
+
+    byId('btn-gas-save').addEventListener('click', gasSave);
+    byId('btn-gas-load').addEventListener('click', gasLoad);
+
+    document.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && !isTypingTarget(e.target)) {
+        e.preventDefault();
+        undo();
+      }
+    });
+    window.addEventListener('beforeunload', saveLocal);
+  }
+
+  function init() {
+    var restored = loadLocal();
+    bind();
+    renderSettingsForm();
+    renderAll();
+    if (restored) showStatus('前回の戦闘を自動保存から再開しました');
+    document.body.dataset.ready = 'true';
+  }
+
+  init();
+})();

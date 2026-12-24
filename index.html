@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>戦闘可視化ボード | クトゥルフTRPG</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="mode-kp">
+  <header class="topbar" id="topbar">
+    <div class="topbar-title">戦闘ボード</div>
+    <div class="topbar-status">
+      <span class="pill">ラウンド <strong id="round-num">1</strong></span>
+      <span class="pill pill-current">行動中: <strong id="current-name">―</strong></span>
+      <span class="pill pill-next">次: <strong id="next-name">―</strong></span>
+    </div>
+    <div class="topbar-actions">
+      <button type="button" class="btn btn-primary" id="btn-next" title="現在の行動者を行動済みにして次へ">次の行動者へ ▶</button>
+      <button type="button" class="btn" id="btn-undo" title="直前の操作を取り消す (Ctrl+Z)">↶ 元に戻す</button>
+      <button type="button" class="btn" id="btn-save-json" title="戦闘データをJSONファイルに書き出す">保存</button>
+      <button type="button" class="btn" id="btn-load-json" title="JSONファイルから戦闘データを読み込む">読込</button>
+      <input type="file" id="file-json" accept="application/json,.json" hidden>
+      <button type="button" class="btn btn-mode" id="btn-view-toggle" title="KP表示とPL表示を切り替える">KP表示中</button>
+    </div>
+    <div class="status-msg" id="status-msg" role="status" aria-live="polite"></div>
+  </header>
+
+  <main class="layout">
+    <section class="board-area" aria-label="盤面">
+      <div class="toolbar kp-only" id="toolbar">
+        <div class="tool-group" role="radiogroup" aria-label="操作モード">
+          <label class="tool"><input type="radio" name="tool" value="move" checked><span>駒移動</span></label>
+          <label class="tool"><input type="radio" name="tool" value="mask-paint"><span>マスク塗る</span></label>
+          <label class="tool"><input type="radio" name="tool" value="mask-erase"><span>マスク消す</span></label>
+          <label class="tool"><input type="radio" name="tool" value="warn"><span>予告範囲</span></label>
+        </div>
+        <div class="tool-group">
+          <button type="button" class="btn btn-sm" id="btn-mask-fill">全マスク</button>
+          <button type="button" class="btn btn-sm" id="btn-mask-clear">マスク全消去</button>
+          <button type="button" class="btn btn-sm" id="btn-warn-clear">予告全消去</button>
+        </div>
+        <div class="tool-group">
+          <label class="inline"><input type="checkbox" id="range-show"> 射程表示</label>
+          <label class="inline">半径 <input type="number" id="range-radius" min="0" max="60" value="3" class="num-sm"> マス</label>
+          <select id="range-metric" aria-label="射程の数え方">
+            <option value="chebyshev">斜め1マス扱い</option>
+            <option value="manhattan">縦横のみ</option>
+            <option value="euclid">円形</option>
+          </select>
+        </div>
+      </div>
+      <div class="board-wrap" id="board-wrap">
+        <div class="board tool-move" id="board">
+          <img class="board-bg" id="board-bg" alt="" hidden>
+          <div class="grid-lines" id="grid-lines"></div>
+          <div class="layer" id="range-layer"></div>
+          <div class="layer" id="piece-layer"></div>
+          <div class="layer" id="warn-layer"></div>
+          <div class="layer" id="mask-layer"></div>
+          <div class="drop-indicator" id="drop-indicator" hidden></div>
+        </div>
+      </div>
+      <p class="hint kp-only" id="board-hint">駒をドラッグでマス移動／クリックで選択。マスク・予告範囲はモードを切り替えてマスをクリック（ドラッグで連続塗り）。</p>
+    </section>
+
+    <aside class="sidebar">
+      <details class="panel" open>
+        <summary>行動順</summary>
+        <div class="panel-body">
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm" id="btn-sort-dex">DEX順に並べ替え</button>
+            <button type="button" class="btn btn-sm" id="btn-new-round">ラウンド更新</button>
+          </div>
+          <ol class="order-list" id="order-list"></ol>
+          <p class="empty-note" id="order-empty">駒がありません。「駒の追加」から登録してください。</p>
+        </div>
+      </details>
+
+      <details class="panel kp-only" open>
+        <summary>駒の追加</summary>
+        <div class="panel-body">
+          <form id="add-form" class="form-grid" autocomplete="off">
+            <label>名前<input type="text" id="add-name" maxlength="40" placeholder="例: 探索者A"></label>
+            <label>陣営
+              <select id="add-faction">
+                <option value="PC">PC</option>
+                <option value="NPC">NPC</option>
+                <option value="敵">敵</option>
+                <option value="その他">その他</option>
+              </select>
+            </label>
+            <label>DEX<input type="number" id="add-dex" min="0" max="999" value="50"></label>
+            <label>HP最大<input type="number" id="add-hp" min="0" max="9999" value="10"></label>
+            <button type="submit" class="btn btn-primary btn-wide">追加</button>
+          </form>
+        </div>
+      </details>
+
+      <details class="panel" open id="editor-panel">
+        <summary>駒の編集</summary>
+        <div class="panel-body">
+          <p class="empty-note" id="editor-empty">盤面または行動順で駒を選択してください。</p>
+          <form id="editor" class="editor" autocomplete="off" hidden>
+            <div class="form-grid">
+              <label class="span2">名前<input type="text" id="ed-name" maxlength="40"></label>
+              <label>陣営
+                <select id="ed-faction">
+                  <option value="PC">PC</option>
+                  <option value="NPC">NPC</option>
+                  <option value="敵">敵</option>
+                  <option value="その他">その他</option>
+                </select>
+              </label>
+              <label>DEX<input type="number" id="ed-dex" min="0" max="999"></label>
+            </div>
+            <div class="stats">
+              <div class="stat-row" data-stat="hp">
+                <span class="stat-name">HP</span>
+                <button type="button" class="btn btn-xs" data-delta="-1" aria-label="HPを1減らす">−</button>
+                <input type="number" id="ed-hp-cur" aria-label="HP現在値">
+                <button type="button" class="btn btn-xs" data-delta="1" aria-label="HPを1増やす">＋</button>
+                <span class="slash">/</span>
+                <input type="number" id="ed-hp-max" min="0" aria-label="HP最大値">
+              </div>
+              <div class="stat-row" data-stat="mp">
+                <span class="stat-name">MP</span>
+                <button type="button" class="btn btn-xs" data-delta="-1" aria-label="MPを1減らす">−</button>
+                <input type="number" id="ed-mp-cur" aria-label="MP現在値">
+                <button type="button" class="btn btn-xs" data-delta="1" aria-label="MPを1増やす">＋</button>
+                <span class="slash">/</span>
+                <input type="number" id="ed-mp-max" min="0" aria-label="MP最大値">
+              </div>
+              <div class="stat-row" data-stat="san">
+                <span class="stat-name">SAN</span>
+                <button type="button" class="btn btn-xs" data-delta="-1" aria-label="SANを1減らす">−</button>
+                <input type="number" id="ed-san-cur" aria-label="SAN現在値">
+                <button type="button" class="btn btn-xs" data-delta="1" aria-label="SANを1増やす">＋</button>
+                <span class="slash">/</span>
+                <input type="number" id="ed-san-max" min="0" aria-label="SAN最大値">
+              </div>
+            </div>
+            <div class="flags">
+              <label class="inline"><input type="checkbox" id="ed-hidden"> 隠蔽（半透明）</label>
+              <label class="inline"><input type="checkbox" id="ed-casting"> 詠唱中（魔法陣）</label>
+              <label class="inline"><input type="checkbox" id="ed-acted"> 行動済み</label>
+            </div>
+            <label class="block">駒画像URL（未指定ならイニシャル表示）
+              <input type="text" id="ed-image" placeholder="https://… または assets/koma.png">
+            </label>
+            <div class="row-actions">
+              <label class="btn btn-sm file-btn">画像ファイルを選択<input type="file" id="ed-image-file" accept="image/*" hidden></label>
+              <button type="button" class="btn btn-sm" id="ed-image-clear">画像を外す</button>
+            </div>
+            <label class="block kp-only">メモ<textarea id="ed-memo" rows="3" maxlength="2000"></textarea></label>
+            <div class="row-actions">
+              <button type="button" class="btn btn-sm" id="ed-set-active">この駒を行動中にする</button>
+              <button type="button" class="btn btn-sm btn-danger kp-only" id="ed-delete">駒を削除</button>
+            </div>
+          </form>
+        </div>
+      </details>
+
+      <details class="panel" open>
+        <summary>ダイス</summary>
+        <div class="panel-body">
+          <div class="dice-row">
+            <input type="text" id="dice-label" maxlength="40" placeholder="用途・技能名（任意）" aria-label="ダイスの用途">
+          </div>
+          <div class="dice-row">
+            <button type="button" class="btn btn-primary" id="btn-d100">1D100</button>
+            <input type="text" id="dice-expr" placeholder="例: 1D6+2, 2D6" aria-label="ダイス式">
+            <button type="button" class="btn" id="btn-roll">振る</button>
+          </div>
+          <div class="dice-row quick-dice">
+            <button type="button" class="btn btn-sm" data-dice="1D3">1D3</button>
+            <button type="button" class="btn btn-sm" data-dice="1D4">1D4</button>
+            <button type="button" class="btn btn-sm" data-dice="1D6">1D6</button>
+            <button type="button" class="btn btn-sm" data-dice="1D8">1D8</button>
+            <button type="button" class="btn btn-sm" data-dice="1D10">1D10</button>
+            <button type="button" class="btn btn-sm" data-dice="2D6">2D6</button>
+          </div>
+          <div class="dice-result" id="dice-result" aria-live="polite">―</div>
+        </div>
+      </details>
+
+      <details class="panel" open>
+        <summary>ログ</summary>
+        <div class="panel-body">
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm" id="btn-log-export">テキスト書き出し</button>
+            <button type="button" class="btn btn-sm kp-only" id="btn-log-clear">ログ消去</button>
+          </div>
+          <ol class="log-list" id="log-list"></ol>
+        </div>
+      </details>
+
+      <details class="panel kp-only">
+        <summary>盤面設定</summary>
+        <div class="panel-body">
+          <form id="board-form" class="form-grid" autocomplete="off">
+            <label>横マス数<input type="number" id="cfg-cols" min="4" max="60"></label>
+            <label>縦マス数<input type="number" id="cfg-rows" min="4" max="60"></label>
+            <label>マスの大きさ(px)<input type="number" id="cfg-cell" min="24" max="120"></label>
+            <button type="submit" class="btn btn-primary">反映</button>
+          </form>
+          <label class="block">背景画像URL
+            <input type="text" id="cfg-bg-url" placeholder="https://… または assets/map.jpg">
+          </label>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm" id="btn-bg-apply">URLを反映</button>
+            <label class="btn btn-sm file-btn">画像ファイルを選択<input type="file" id="cfg-bg-file" accept="image/*" hidden></label>
+            <button type="button" class="btn btn-sm" id="btn-bg-clear">背景を外す</button>
+          </div>
+          <hr>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm btn-danger" id="btn-reset-all">新しい戦闘を始める（全消去）</button>
+          </div>
+        </div>
+      </details>
+
+      <details class="panel kp-only">
+        <summary>スプレッドシート連携（試験）</summary>
+        <div class="panel-body">
+          <p class="note">GASウェブアプリ経由で戦闘状態を保存・読込します。設定方法は README を参照してください。</p>
+          <label class="block">GAS ウェブアプリURL<input type="url" id="gas-url" placeholder="https://script.google.com/macros/s/…/exec"></label>
+          <label class="block">戦闘ID<input type="text" id="gas-id" maxlength="64" placeholder="例: session01"></label>
+          <label class="block">共有キー（GAS のスクリプトプロパティ BATTLE_KEY と同じ値）<input type="password" id="gas-key" autocomplete="off"></label>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm" id="btn-gas-save">シートへ保存</button>
+            <button type="button" class="btn btn-sm" id="btn-gas-load">シートから読込</button>
+          </div>
+          <p class="note" id="gas-status"></p>
+        </div>
+      </details>
+    </aside>
+  </main>
+
+  <script src="battle-core.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
