@@ -133,7 +133,8 @@
       y: toInt(p.y, 0, 0, b.rows - 1),
       hidden: p.hidden === true,
       casting: p.casting === true,
-      acted: p.acted === true
+      acted: p.acted === true,
+      excluded: p.excluded === true
     };
   }
 
@@ -144,6 +145,7 @@
       pieces: [],
       order: [],
       currentIndex: 0,
+      activePinned: false,
       round: 1,
       masks: [],
       warnings: [],
@@ -207,6 +209,17 @@
 
     state.currentIndex = toInt(raw.currentIndex, 0, 0, Math.max(0, state.order.length - 1));
     state.round = toInt(raw.round, 1, 1, 99999);
+    // activePinned の無い旧データでも、開始前に先頭以外が行動中なら KP の手動指定として扱う
+    state.activePinned = raw.activePinned === true || (!isBattleStarted(state) &&
+      isInTurn(state, state.order[state.currentIndex]) && state.currentIndex !== firstInTurnIndex(state));
+    if (!isInTurn(state, state.order[state.currentIndex])) {
+      if (!keepsCurrent(state)) {
+        state.currentIndex = firstInTurnIndex(state);
+      } else {
+        var nextIdx = findInTurnIndex(state, state.currentIndex + 1, true);
+        state.currentIndex = nextIdx >= 0 ? nextIdx : 0;
+      }
+    }
     state.masks = normalizeCellList(raw.masks, state.board);
     state.warnings = normalizeCellList(raw.warnings, state.board);
 
@@ -261,8 +274,38 @@
       .map(function (e) { return e.p; });
   }
 
+  /** 順送りの対象か (駒が存在し、除外されていない)。 */
+  function isInTurn(state, id) {
+    var p = typeof id === 'string' ? getPiece(state, id) : null;
+    return !!p && !p.excluded;
+  }
+
+  /** 行動順の from 番目から順送り対象を探す。wrap なら末尾の次は先頭から続ける。無ければ -1。 */
+  function findInTurnIndex(state, from, wrap) {
+    var n = state.order.length;
+    for (var k = 0; k < n; k++) {
+      var i = from + k;
+      if (i >= n) {
+        if (!wrap) return -1;
+        i -= n;
+      }
+      if (isInTurn(state, state.order[i])) return i;
+    }
+    return -1;
+  }
+
+  function firstInTurnIndex(state) {
+    return Math.max(0, findInTurnIndex(state, 0, false));
+  }
+
+  /** 順送り対象 (除外されていない駒) の数。 */
+  function countInTurn(state) {
+    return state.order.filter(function (id) { return isInTurn(state, id); }).length;
+  }
+
   function currentId(state) {
-    return state.order.length ? state.order[state.currentIndex] || null : null;
+    var id = state.order.length ? state.order[state.currentIndex] : null;
+    return isInTurn(state, id) ? id : null;
   }
 
   function currentActor(state) {
@@ -271,8 +314,8 @@
   }
 
   function nextActor(state) {
-    if (!state.order.length) return null;
-    return getPiece(state, state.order[(state.currentIndex + 1) % state.order.length]);
+    var i = findInTurnIndex(state, state.currentIndex + 1, true);
+    return i >= 0 ? getPiece(state, state.order[i]) : null;
   }
 
   /** ラウンド2以降、または誰かが行動済みなら戦闘中とみなす。 */
@@ -280,22 +323,67 @@
     return state.round > 1 || state.pieces.some(function (p) { return p.acted; });
   }
 
-  /** 行動順の変更後に行動中を決め直す。戦闘中は元の行動中の駒を維持し、開始前は先頭を行動中にする。 */
+  /** 行動順の変更で行動中を動かさないか。戦闘中、または開始前でも KP が行動中を明示指定 (setActive) した場合。 */
+  function keepsCurrent(state) {
+    return state.activePinned === true || isBattleStarted(state);
+  }
+
+  /** 行動順の変更後に行動中を決め直す。戦闘中・明示指定中は元の行動中の駒を維持し、それ以外の開始前は先頭 (除外中を除く) を行動中にする。 */
   function restoreCurrent(state, id) {
-    if (!isBattleStarted(state)) {
-      state.currentIndex = 0;
+    if (!keepsCurrent(state)) {
+      state.currentIndex = firstInTurnIndex(state);
       return;
     }
     var idx = id ? state.order.indexOf(id) : -1;
-    state.currentIndex = idx >= 0 ? idx : Math.min(state.currentIndex, Math.max(0, state.order.length - 1));
+    if (idx >= 0) {
+      state.currentIndex = idx;
+      return;
+    }
+    var from = Math.min(state.currentIndex, Math.max(0, state.order.length - 1));
+    state.currentIndex = Math.max(0, findInTurnIndex(state, from, true));
   }
 
-  /** 行動順を DEX 降順に並べ直す (同値は現在の並び順を維持)。 */
+  function beginRound(state) {
+    state.round += 1;
+    state.pieces.forEach(function (p) { p.acted = false; });
+    state.currentIndex = firstInTurnIndex(state);
+    state.activePinned = false;
+  }
+
+  /**
+   * 行動中の駒が抜けた (削除・除外) ときに、行動順の from 番目以降の順送り対象へ行動中を移す。
+   * 戦闘中は末尾を越えたらラウンドを進める。開始前は、明示指定中なら次の駒 (末尾なら先頭へ戻る)、
+   * それ以外は先頭へ。ラウンドを進めた場合は true。
+   */
+  function passTurnFrom(state, from) {
+    if (!isBattleStarted(state)) {
+      var nextIdx = state.activePinned ? findInTurnIndex(state, from, true) : -1;
+      if (state.activePinned && nextIdx < 0) state.activePinned = false;
+      state.currentIndex = nextIdx >= 0 ? nextIdx : firstInTurnIndex(state);
+      return false;
+    }
+    var idx = findInTurnIndex(state, from, false);
+    if (idx >= 0) {
+      state.currentIndex = idx;
+      return false;
+    }
+    if (findInTurnIndex(state, 0, false) < 0) {
+      state.currentIndex = 0;
+      return false;
+    }
+    beginRound(state);
+    return true;
+  }
+
+  /** 行動順を DEX 降順に並べ直す (同値は現在の並び順を維持)。並びが変わらなければ状態に一切触れない。 */
   function sortOrderByDex(state) {
     var cur = currentId(state);
     var inOrder = state.order.map(function (id) { return getPiece(state, id); }).filter(Boolean);
-    state.order = stableSortByDex(inOrder).map(function (p) { return p.id; });
-    restoreCurrent(state, cur);
+    var sorted = stableSortByDex(inOrder).map(function (p) { return p.id; });
+    if (sorted.join('\n') !== state.order.join('\n')) {
+      state.order = sorted;
+      restoreCurrent(state, cur);
+    }
     return state.order.slice();
   }
 
@@ -322,18 +410,49 @@
     return piece;
   }
 
+  /** 駒を削除する。行動中の駒なら行動順の次の駒へ送る (末尾ならラウンドを進める)。 */
   function removePiece(state, id) {
     var idx = state.pieces.findIndex(function (p) { return p.id === id; });
     if (idx < 0) return null;
+    var wasCurrent = currentId(state) === id;
     var removed = state.pieces.splice(idx, 1)[0];
     var oIdx = state.order.indexOf(id);
     if (oIdx >= 0) {
       state.order.splice(oIdx, 1);
-      if (oIdx < state.currentIndex) state.currentIndex -= 1;
-      if (state.currentIndex >= state.order.length) state.currentIndex = 0;
-      if (!isBattleStarted(state)) state.currentIndex = 0;
+      if (wasCurrent) {
+        passTurnFrom(state, oIdx);
+      } else {
+        if (oIdx < state.currentIndex) state.currentIndex -= 1;
+        if (state.currentIndex >= state.order.length) state.currentIndex = 0;
+        if (!keepsCurrent(state)) state.currentIndex = firstInTurnIndex(state);
+      }
     }
     return removed;
+  }
+
+  /**
+   * 駒を除外する。盤面・行動順の位置は残したまま順送りの対象外にする (includePiece で復帰)。
+   * 行動中の駒なら次の駒へ送る。除外できなければ null、できれば {piece, newRound, round}。
+   */
+  function excludePiece(state, id) {
+    var p = getPiece(state, id);
+    if (!p || p.excluded) return null;
+    var wasCurrent = currentId(state) === id;
+    p.excluded = true;
+    var newRound = false;
+    if (wasCurrent) newRound = passTurnFrom(state, state.order.indexOf(id) + 1);
+    else if (!keepsCurrent(state)) state.currentIndex = firstInTurnIndex(state);
+    return { piece: p, newRound: newRound, round: state.round };
+  }
+
+  /** 除外中の駒を行動順の元の位置に戻す。行動中の駒は維持する (誰もいなければ復帰した駒が行動中)。 */
+  function includePiece(state, id) {
+    var p = getPiece(state, id);
+    if (!p || !p.excluded) return null;
+    var cur = currentId(state);
+    p.excluded = false;
+    restoreCurrent(state, cur);
+    return p;
   }
 
   /** 行動順で 1 つ上 (delta=-1) / 下 (delta=1) と入れ替える。行動中の駒は維持する。 */
@@ -349,39 +468,34 @@
     return true;
   }
 
-  /** 現在の行動者を行動済みにして次へ送る。末尾ならラウンドを進める。 */
+  /** 現在の行動者を行動済みにして次へ送る (除外中の駒は飛ばす)。末尾ならラウンドを進める。 */
   function nextTurn(state) {
-    if (!state.order.length) return null;
+    if (!countInTurn(state)) return null;
     var from = currentActor(state);
     if (from) from.acted = true;
-    var idx = state.currentIndex + 1;
-    var newRound = false;
-    if (idx >= state.order.length) {
-      idx = 0;
-      newRound = true;
-      state.round += 1;
-      state.pieces.forEach(function (p) { p.acted = false; });
-    }
-    state.currentIndex = idx;
+    var idx = findInTurnIndex(state, state.currentIndex + 1, false);
+    var newRound = idx < 0;
+    if (newRound) beginRound(state);
+    else state.currentIndex = idx;
     return {
       fromId: from ? from.id : null,
-      toId: state.order[idx],
+      toId: state.order[state.currentIndex],
       newRound: newRound,
       round: state.round
     };
   }
 
   function startNewRound(state) {
-    state.round += 1;
-    state.currentIndex = 0;
-    state.pieces.forEach(function (p) { p.acted = false; });
+    beginRound(state);
     return state.round;
   }
 
+  /** KP が行動中を明示指定する。以後は開始前でも他の駒の追加・削除・除外・復帰・並べ替えで行動中を変えない。 */
   function setActive(state, id) {
     var idx = state.order.indexOf(id);
-    if (idx < 0) return false;
+    if (idx < 0 || !isInTurn(state, id)) return false;
     state.currentIndex = idx;
+    state.activePinned = true;
     return true;
   }
 
@@ -698,10 +812,14 @@
     findFreeCell: findFreeCell,
     currentActor: currentActor,
     nextActor: nextActor,
+    isInTurn: isInTurn,
+    countInTurn: countInTurn,
     isBattleStarted: isBattleStarted,
     sortOrderByDex: sortOrderByDex,
     addPiece: addPiece,
     removePiece: removePiece,
+    excludePiece: excludePiece,
+    includePiece: includePiece,
     moveOrder: moveOrder,
     nextTurn: nextTurn,
     startNewRound: startNewRound,

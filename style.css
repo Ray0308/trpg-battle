@@ -222,7 +222,13 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
   width: var(--cs);
   height: var(--cs);
 }
-.cell.range { background: rgba(74, 143, 224, .28); box-shadow: inset 0 0 0 1px rgba(120, 180, 255, .55); }
+/* 射程は予告範囲と同じ赤系で点滅させ、薄い塗り・点線枠・ゆっくりした周期で予告範囲と見分ける */
+.cell.range {
+  background: rgba(217, 68, 59, .24);
+  outline: 1px dashed rgba(255, 120, 110, .9);
+  outline-offset: -3px;
+  animation: blink-range 1.6s ease-in-out infinite;
+}
 .cell.warn {
   background: rgba(217, 68, 59, .45);
   box-shadow: inset 0 0 0 2px rgba(255, 80, 70, .9);
@@ -311,6 +317,25 @@ body.mode-pl .piece.faction-enemy .hpbar { display: none; }
 .piece.active .token { animation: blink-active 1s ease-in-out infinite; }
 .piece.acted .token { filter: grayscale(.85) brightness(.75); }
 .piece.state-hidden { opacity: .4; }
+.piece.excluded .token { filter: grayscale(1) brightness(.6); border-style: dashed; opacity: .5; }
+.excluded-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(-12deg);
+  padding: 0 4px;
+  border: 1px solid #ffb3ad;
+  border-radius: 3px;
+  background: rgba(60, 10, 10, .85);
+  color: #ffb3ad;
+  font-size: 10px;
+  font-weight: bold;
+  line-height: 1.4;
+  white-space: nowrap;
+  z-index: 3;
+  pointer-events: none;
+}
+.piece.recent .token { animation: flash-recent .8s ease-in-out 6; }
 .piece.down .token::after {
   content: "";
   position: absolute;
@@ -340,6 +365,14 @@ body.mode-pl .piece.faction-enemy .hpbar { display: none; }
   0%, 100% { opacity: 1; }
   50% { opacity: .25; }
 }
+@keyframes blink-range {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .35; }
+}
+@keyframes flash-recent {
+  0%, 100% { box-shadow: 0 0 0 3px rgba(201, 162, 39, .95), 0 0 14px 4px rgba(201, 162, 39, .8); }
+  50% { box-shadow: 0 0 0 3px rgba(201, 162, 39, .2), 0 0 2px 0 rgba(201, 162, 39, .1); }
+}
 @keyframes blink-row {
   0%, 100% { background: rgba(217, 68, 59, .45); }
   50% { background: rgba(217, 68, 59, .12); }
@@ -349,9 +382,9 @@ body.mode-pl .piece.faction-enemy .hpbar { display: none; }
 .order-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
 .order-item {
   display: grid;
-  grid-template-columns: 22px minmax(0, 1fr) auto auto;
+  grid-template-columns: 22px minmax(0, 1fr) auto auto auto;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   padding: 4px 6px;
   border: 1px solid var(--border);
   border-left: 4px solid var(--faction, var(--other));
@@ -365,12 +398,29 @@ body.mode-pl .piece.faction-enemy .hpbar { display: none; }
 .order-item.current { animation: blink-row 1s ease-in-out infinite; border-color: var(--danger); }
 .order-item.acted { opacity: .45; filter: grayscale(1); }
 .order-item.selected { outline: 2px solid var(--accent); }
+.order-item.excluded { opacity: .6; border-style: dashed; background: #1b1c22; }
+.order-item.excluded .ord-name { text-decoration: line-through; }
+.order-item.recent { box-shadow: 0 0 0 2px var(--accent); }
+.ord-flag { display: block; font-size: 11px; color: #ffb3ad; }
 .ord-no { color: var(--muted); text-align: right; font-size: 12px; }
 .ord-main { min-width: 0; }
 .ord-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: bold; }
 .ord-stats { display: block; font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .ord-dex { font-size: 12px; color: var(--muted); white-space: nowrap; }
-.ord-move { display: flex; gap: 2px; }
+.ord-move, .ord-act { display: flex; gap: 2px; }
+.ord-act .btn-include { border-color: var(--npc); color: #9fe3b4; }
+.import-result {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 12px;
+  word-break: break-all;
+}
+.import-result[hidden] { display: none; }
+.import-result.ok { border-color: var(--npc); background: rgba(63, 178, 127, .12); color: #c8f0d6; }
+.import-result.error { border-color: var(--danger); background: rgba(217, 68, 59, .14); color: #ffb3ad; }
+.import-result ul { margin: 4px 0 0; padding-left: 18px; }
 body.mode-pl .order-item.faction-enemy .ord-stats { visibility: hidden; }
 
 /* ---------- 編集 ---------- */

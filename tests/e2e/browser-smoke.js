@@ -206,12 +206,20 @@ async function main() {
     await cdp.eval(`(() => { const r = document.getElementById('range-radius'); r.value = '2'; const s = document.getElementById('range-show'); s.checked = true; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
     const rangeCount = await cdp.eval(`document.querySelectorAll('#range-layer .cell.range').length`);
     check('選択駒中心に射程範囲を表示', rangeCount > 0 && rangeCount <= 25, rangeCount);
+    const rangeStyle = await cdp.eval(`(() => { const s = getComputedStyle(document.querySelector('#range-layer .cell.range')); return { anim: s.animationName, dur: s.animationDuration, iter: s.animationIterationCount, bg: s.backgroundColor, outline: s.outlineStyle + ' ' + s.outlineColor }; })()`);
+    check('射程は赤点滅（blink-range・無限・赤系の塗り）で青ではない',
+      rangeStyle.anim === 'blink-range' && rangeStyle.iter === 'infinite' && rangeStyle.bg === 'rgba(217, 68, 59, 0.24)'
+      && !/74, 143, 224|120, 180, 255/.test(rangeStyle.bg + rangeStyle.outline), rangeStyle);
+    const rangeMidOpacity = await cdp.eval(`(() => { const c = document.querySelector('#range-layer .cell.range'); const a = c.getAnimations()[0]; a.pause(); a.currentTime = 800; const o = getComputedStyle(c).opacity; a.play(); return o; })()`);
+    check('射程の点滅で不透明度が実際に変化する（周期の中間で0.35）', rangeMidOpacity === '0.35', rangeMidOpacity);
 
     // --- 予告範囲 ---
     await cdp.eval(`document.querySelector('input[name=tool][value=warn]').click(); true`);
     const w = await cellCenter(8, 2);
     await cdp.click(w.x, w.y);
     check('予告範囲を設置して赤点滅', (await cdp.eval(`(() => { const c = document.querySelector('#warn-layer .cell.warn'); return c ? getComputedStyle(c).animationName + '@' + c.style.left + ',' + c.style.top : null; })()`)) === 'blink-warn@448px,112px');
+    const warnVsRange = await cdp.eval(`(() => { const w = getComputedStyle(document.querySelector('#warn-layer .cell.warn')); const r = getComputedStyle(document.querySelector('#range-layer .cell.range')); return { warn: w.backgroundColor + '/' + w.animationDuration + '/' + w.outlineStyle, range: r.backgroundColor + '/' + r.animationDuration + '/' + r.outlineStyle }; })()`);
+    check('射程と予告範囲は濃さ・枠線・点滅周期で区別できる', warnVsRange.warn === 'rgba(217, 68, 59, 0.45)/1s/none' && warnVsRange.range === 'rgba(217, 68, 59, 0.24)/1.6s/dashed', warnVsRange);
 
     // --- マスク ---
     await cdp.eval(`document.querySelector('input[name=tool][value=mask-paint]').click(); true`);
@@ -306,6 +314,272 @@ async function main() {
       && imported.img && imported.memo.includes('幸運: 60/60') && imported.memo.includes('CC<=65 【目星】'), imported);
     await cdp.eval(`document.getElementById('btn-undo').click(); true`);
     check('いあキャラ取り込みをUndoで戻せる', (await cdp.eval(`document.querySelectorAll('#piece-layer .piece').length`)) === 3);
+
+    // ---------- 以下は実際のマウスクリック (CDP Input.dispatchMouseEvent) で操作する ----------
+    const clickEl = async (selector) => {
+      const pt = await cdp.eval(`(() => {
+        const e = document.querySelector(${JSON.stringify(selector)});
+        if (!e) return null;
+        e.scrollIntoView({ block: 'center', inline: 'nearest' });
+        const r = e.getBoundingClientRect();
+        return { x: r.left + r.width / 2, y: r.top + r.height / 2, hit: document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === e };
+      })()`);
+      if (!pt) throw new Error('要素が見つかりません: ' + selector);
+      if (!pt.hit) throw new Error('要素が他の要素に隠れていてクリックできません: ' + selector);
+      await cdp.click(pt.x, pt.y);
+    };
+    const idByName = (name) => cdp.eval(`(() => { const li = [...document.querySelectorAll('#order-list .order-item')].find(li => li.querySelector('.ord-name').textContent.startsWith(${JSON.stringify(name)})); return li ? li.dataset.id : null; })()`);
+    const rowSel = (id, act) => `#order-list .order-item[data-id="${id}"] [data-act=${act}]`;
+    const pieceCount = () => cdp.eval(`document.querySelectorAll('#piece-layer .piece').length`);
+    const orderNamesNow = () => cdp.eval(`[...document.querySelectorAll('#order-list .ord-name')].map(e => e.textContent)`);
+    const currentName = () => cdp.eval(`document.getElementById('current-name').textContent`);
+
+    check('版の不一致警告が出ていない（index.html と app.js の版が一致）',
+      !(await cdp.eval(`document.getElementById('status-msg').textContent`)).includes('版が一致しません'));
+
+    // --- 駒追加 → 行動順の行から削除 ---
+    await cdp.eval(`(() => { document.getElementById('add-name').value = '削除テスト'; document.getElementById('add-faction').value = '敵'; document.getElementById('add-dex').value = '55'; return true; })()`);
+    await clickEl('#add-form button[type=submit]');
+    check('クリックで駒を追加', (await pieceCount()) === 4 && (await orderNamesNow()).includes('削除テスト'));
+    const delId = await idByName('削除テスト');
+    check('行動順の各行に削除・除外ボタンがある',
+      await cdp.eval(`[...document.querySelectorAll('#order-list .order-item')].every(li => li.querySelector('[data-act=delete]') && li.querySelector('[data-act=exclude],[data-act=include]'))`));
+    await cdp.eval(`window.confirm = () => false; true`);
+    await clickEl(rowSel(delId, 'delete'));
+    check('削除の確認でキャンセルすると削除しない', (await pieceCount()) === 4);
+    await cdp.eval(`window.__confirmMsg = ''; window.confirm = (m) => { window.__confirmMsg = m; return true; }; true`);
+    await clickEl(rowSel(delId, 'delete'));
+    check('行動順の✕クリック→確認OKで盤面・行動順から削除',
+      (await pieceCount()) === 3 && !(await orderNamesNow()).includes('削除テスト') && (await cdp.eval(`window.__confirmMsg`)).includes('「削除テスト」を削除しますか'));
+    check('削除がログ・画面メッセージに出る',
+      (await cdp.eval(`[...document.querySelectorAll('#log-list li')].some(li => li.textContent.includes('駒を削除: 削除テスト')) && document.getElementById('status-msg').textContent.includes('削除しました')`)));
+    await clickEl('#btn-undo');
+    check('削除をUndoで復元', (await pieceCount()) === 4 && (await orderNamesNow()).includes('削除テスト'));
+    await clickEl(rowSel(delId, 'delete'));
+    check('再度削除', (await pieceCount()) === 3);
+
+    // 行動中の駒を削除しても行動順が壊れない
+    const beforeDel = await orderNamesNow();
+    const curBefore = await currentName();
+    const curIdx = beforeDel.findIndex((n) => n.startsWith(curBefore));
+    const expectedNext = beforeDel[(curIdx + 1) % beforeDel.length];
+    await clickEl(rowSel(await idByName(curBefore), 'delete'));
+    const curAfter = await currentName();
+    check('行動中の駒を削除すると次の駒が行動中になる',
+      expectedNext.startsWith(curAfter) && (await cdp.eval(`document.querySelectorAll('#order-list .order-item.current').length`)) === 1,
+      { before: beforeDel, removed: curBefore, now: curAfter });
+    await clickEl('#btn-next');
+    check('削除後も順送りできる', (await currentName()) !== curAfter && (await currentName()) !== '―');
+    await clickEl('#btn-undo');
+    await clickEl('#btn-undo');
+    check('Undoで行動中の駒の削除も元に戻る', (await currentName()) === curBefore && (await pieceCount()) === 3);
+
+    // 編集パネルの削除ボタンも維持
+    await cdp.eval(`(() => { document.getElementById('add-name').value = '編集から削除'; return true; })()`);
+    await clickEl('#add-form button[type=submit]');
+    await clickEl('#ed-delete');
+    check('編集パネルの「駒を削除」でも削除できる', (await pieceCount()) === 3 && !(await orderNamesNow()).includes('編集から削除'));
+
+    // --- 除外 → 順送りで飛ばす → 復帰 ---
+    const names0 = await orderNamesNow();
+    const cur0 = await currentName();
+    const cur0Idx = names0.findIndex((n) => n.startsWith(cur0));
+    const exName = names0[(cur0Idx + 1) % names0.length];
+    const exId = await idByName(exName);
+    await clickEl(rowSel(exId, 'exclude'));
+    check('除外: 行動順に「除外中」表示・番号外・復帰ボタン',
+      await cdp.eval(`(() => { const li = document.querySelector('#order-list .order-item[data-id="${exId}"]'); return li.classList.contains('excluded') && li.querySelector('.ord-no').textContent === '除' && !!li.querySelector('[data-act=include]') && li.textContent.includes('除外中'); })()`));
+    check('除外: 盤面の駒に除外表示（グレー＋「除外」）',
+      await cdp.eval(`(() => { const p = document.querySelector('#piece-layer .piece[data-id="${exId}"]'); return !!p && p.classList.contains('excluded') && p.querySelector('.excluded-badge').textContent === '除外'; })()`));
+    check('除外: 上部バーの「次」が除外駒を飛ばす', !exName.startsWith(await cdp.eval(`document.getElementById('next-name').textContent`)));
+    const seen = [];
+    for (let i = 0; i < names0.length * 2; i++) {
+      await clickEl('#btn-next');
+      seen.push(await currentName());
+    }
+    check('除外: 順送り（2周）で除外駒が一度も行動中にならない', seen.every((n) => !exName.startsWith(n)) && seen.length === names0.length * 2, seen);
+    check('除外: 除外中の件数案内', (await cdp.eval(`document.getElementById('order-excluded-note').textContent`)).includes('除外中 1件'));
+    await cdp.eval(`window.scrollTo(0, 0); true`);
+    await cdp.screenshot('excluded');
+    await clickEl('#btn-view-toggle');
+    check('除外: PL表示では盤面・行動順に出さない',
+      await cdp.eval(`!document.querySelector('#piece-layer .piece[data-id="${exId}"]') && !document.querySelector('#order-list .order-item[data-id="${exId}"]')`));
+    check('PL表示では行の削除・除外ボタンを隠す',
+      await cdp.eval(`[...document.querySelectorAll('#order-list .ord-act')].every(e => getComputedStyle(e).display === 'none')`));
+    await clickEl('#btn-view-toggle');
+    await sleep(500);
+    await cdp.eval(`location.reload(); true`);
+    await sleep(300);
+    await waitFor(() => cdp.eval('document.body && document.body.dataset.ready === "true"'));
+    await cdp.eval(`window.confirm = () => true; true`);
+    check('除外状態は自動保存から再開しても残る',
+      await cdp.eval(`document.querySelector('#order-list .order-item[data-id="${exId}"]').classList.contains('excluded')`));
+    await clickEl(rowSel(exId, 'include'));
+    check('復帰: ワンクリックで行動順に戻る（除外表示が消える）',
+      await cdp.eval(`(() => { const li = document.querySelector('#order-list .order-item[data-id="${exId}"]'); return !li.classList.contains('excluded') && !!li.querySelector('[data-act=exclude]') && !document.querySelector('#piece-layer .piece.excluded'); })()`));
+    const seen2 = [];
+    for (let i = 0; i < names0.length; i++) {
+      await clickEl('#btn-next');
+      seen2.push(await currentName());
+    }
+    check('復帰: 順送りで再び行動中になる', seen2.some((n) => exName.startsWith(n)), seen2);
+    await cdp.eval(`(() => { const li = document.querySelector('#order-list .order-item[data-id="${exId}"]'); li.click(); return true; })()`);
+    await clickEl('#ed-exclude');
+    check('編集パネルからも除外できる', await cdp.eval(`document.querySelector('#order-list .order-item[data-id="${exId}"]').classList.contains('excluded') && document.getElementById('ed-exclude').textContent === '除外から復帰'`));
+    await clickEl('#ed-exclude');
+    check('編集パネルから復帰できる', await cdp.eval(`!document.querySelector('#order-list .order-item[data-id="${exId}"]').classList.contains('excluded')`));
+
+    // --- いあキャラ: ユーザー提供サンプルを貼り付け → 取り込みクリック ---
+    const userSample = {
+      kind: 'character',
+      data: {
+        name: '浦井 京介', initiative: 40, externalUrl: 'https://iachara.com/view/14394807',
+        iconUrl: pngData, // 外部画像の取得を避けるためテストでは埋め込み画像に置き換える
+        commands: 'CC<={SAN} 【正気度ロール】\nCC<=65 【目星】\n',
+        status: [{ label: 'HP', value: 11, max: 11 }, { label: 'MP', value: 10, max: 10 }, { label: 'SAN', value: 57, max: 57 }, { label: '幸運', value: 60, max: 60 }],
+        params: [{ label: 'STR', value: '50' }, { label: 'DEX', value: '40' }, { label: 'MOV', value: '7' }]
+      }
+    };
+    const piecesBeforeImport = await pieceCount();
+    await cdp.eval(`document.getElementById('add-faction').value = 'PC'; true`);
+    await clickEl('#ccfolia-json');
+    await cdp.send('Input.insertText', { text: JSON.stringify(userSample, null, 2) });
+    await clickEl('#btn-ccfolia-import');
+    const res = await cdp.eval(`(() => {
+      const box = document.getElementById('ccfolia-result');
+      const btn = document.getElementById('btn-ccfolia-import').getBoundingClientRect();
+      const r = box.getBoundingClientRect();
+      return { hidden: box.hidden, cls: box.className, text: box.textContent, gap: r.top - btn.bottom, inView: r.top >= 0 && r.bottom <= innerHeight };
+    })()`);
+    check('取り込み: ボタン直下の結果欄に成功件数・名前・盤面位置・行動順をその場表示',
+      !res.hidden && res.cls.includes('ok') && res.text.includes('1件の駒を取り込みました') && res.text.includes('浦井 京介')
+      && res.text.includes('盤面 ') && res.text.includes('行動順 ') && res.text.includes('HP 11/11 MP 10/10 SAN 57/57')
+      && res.gap >= 0 && res.gap < 40 && res.inView, res);
+    const impId = await idByName('浦井 京介');
+    check('取り込み: 駒が盤面と行動順に表示され、強調表示される',
+      (await pieceCount()) === piecesBeforeImport + 1 && !!impId
+      && (await cdp.eval(`!!document.querySelector('#piece-layer .piece.recent[data-id="${impId}"]') && !!document.querySelector('#order-list .order-item.recent[data-id="${impId}"]')`)));
+    check('取り込み: DEX40の位置に入り、編集欄に HP/MP/SAN が入る',
+      (await cdp.eval(`document.getElementById('ed-name').value + '|' + document.getElementById('ed-dex').value + '|' + document.getElementById('ed-hp-cur').value + '|' + document.getElementById('ed-mp-cur').value + '|' + document.getElementById('ed-san-cur').value`)) === '浦井 京介|40|11|10|57');
+    await cdp.screenshot('import-ok');
+
+    // --- 空欄・不正 JSON で取り込み → その場エラー ---
+    await clickEl('#btn-ccfolia-import');
+    const empty = await cdp.eval(`(() => { const box = document.getElementById('ccfolia-result'); return { hidden: box.hidden, cls: box.className, text: box.textContent }; })()`);
+    check('空欄で取り込み: ボタン直下に貼り付けを促すエラー', !empty.hidden && empty.cls.includes('error') && empty.text.includes('貼り付け'), empty);
+    check('空欄で取り込み: 駒は増えない', (await pieceCount()) === piecesBeforeImport + 1);
+    await clickEl('#ccfolia-json');
+    await cdp.send('Input.insertText', { text: '{"kind":"character","data":{"name":"壊れ"' });
+    check('入力し直すと前回の結果表示は消える', await cdp.eval(`document.getElementById('ccfolia-result').hidden`));
+    await clickEl('#btn-ccfolia-import');
+    const bad = await cdp.eval(`(() => { const box = document.getElementById('ccfolia-result'); return { hidden: box.hidden, cls: box.className, text: box.textContent }; })()`);
+    check('不正JSONで取り込み: ボタン直下に失敗理由', !bad.hidden && bad.cls.includes('error') && bad.text.includes('JSONとして読み取れません') && bad.text.includes('駒は追加していません'), bad);
+    await cdp.screenshot('import-error');
+    await clickEl('#btn-undo');
+    check('取り込みをUndoで戻せる（クリック操作）・結果表示も消える',
+      (await pieceCount()) === piecesBeforeImport && (await cdp.eval(`document.getElementById('ccfolia-result').hidden`)));
+
+    // --- キャッシュ対策: 旧 index.html (版 meta・新要素なし) と新 app.js の組み合わせでも止まらず再読込を促す ---
+    const oldHtml = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `
+      new MutationObserver((list, obs) => {
+        document.querySelectorAll('meta[name="app-version"], #ccfolia-result, #ed-exclude, #order-excluded-note').forEach((e) => e.remove());
+      }).observe(document, { childList: true, subtree: true });` });
+    await cdp.eval(`location.reload(); true`);
+    await sleep(300);
+    await waitFor(() => cdp.eval('document.body && document.body.dataset.ready === "true"'));
+    await sleep(3500);
+    const stale = await cdp.eval(`({ msg: document.getElementById('status-msg').textContent, pieces: document.querySelectorAll('#piece-layer .piece').length, hasMeta: !!document.querySelector('meta[name="app-version"]') })`);
+    check('旧HTML＋新JSでも画面が動き、版の不一致と再読込を常時表示', !stale.hasMeta && stale.pieces === piecesBeforeImport
+      && stale.msg.includes('版が一致しません') && stale.msg.includes('Ctrl+Shift+R'), stale);
+    await cdp.eval(`window.confirm = () => true; true`);
+    await clickEl('#btn-ccfolia-import');
+    check('旧HTML＋新JSでも取り込みボタンは反応する（画面上部にエラー表示）',
+      (await cdp.eval(`document.getElementById('status-msg').textContent`)).includes('貼り付けてください'));
+    await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: oldHtml.identifier });
+    await cdp.eval(`location.reload(); true`);
+    await sleep(300);
+    await waitFor(() => cdp.eval('document.body && document.body.dataset.ready === "true"'));
+
+    // --- 回帰: 第1ラウンド・全員未行動で KP が手動指定した行動中が、他の駒の操作で勝手に変わらない ---
+    await cdp.eval(`window.confirm = () => true; document.getElementById('btn-reset-all').click(); true`);
+    await cdp.eval(`document.querySelector('input[name=tool][value=move]').click(); true`);
+    for (const [n, dex] of [['甲', 80], ['乙', 60], ['丙', 40], ['丁', 20]]) await addPiece(n, 'PC', dex, 10);
+    const currentRows = () => cdp.eval(`[...document.querySelectorAll('#order-list .order-item.current .ord-name')].map(e => e.textContent)`);
+    const curIs = async (name) => (await currentName()) === name && JSON.stringify(await currentRows()) === JSON.stringify([name])
+      && (await cdp.eval(`(() => { const a = document.querySelectorAll('#piece-layer .piece.active'); return a.length === 1 && a[0].querySelector('.piece-name').textContent; })()`)) === name;
+    check('回帰: 新しい戦闘・ラウンド1・全員未行動で先頭が行動中',
+      (await cdp.eval(`document.getElementById('round-num').textContent`)) === '1' && (await curIs('甲'))
+      && (await cdp.eval(`document.querySelectorAll('#order-list .order-item.acted').length`)) === 0);
+    await clickEl(`#order-list .order-item[data-id="${await idByName('乙')}"] .ord-name`);
+    await clickEl('#ed-set-active');
+    check('回帰: 乙を手動で行動中に指定', await curIs('乙'));
+    await clickEl(rowSel(await idByName('丙'), 'delete'));
+    check('回帰: 無関係な丙を削除しても行動中は乙のまま（上部バー・行動順・盤面）', (await curIs('乙')) && !(await orderNamesNow()).includes('丙'));
+    await clickEl('#btn-undo');
+    check('回帰: 削除のUndo後も行動中は乙', (await curIs('乙')) && (await orderNamesNow()).includes('丙'));
+    const heiId = await idByName('丙');
+    await clickEl(rowSel(heiId, 'exclude'));
+    check('回帰: 無関係な丙を除外しても行動中は乙のまま', await curIs('乙'));
+    await clickEl(rowSel(heiId, 'include'));
+    check('回帰: 丙を復帰しても行動中は乙のまま', await curIs('乙'));
+    await clickEl(rowSel(await idByName('甲'), 'exclude'));
+    await clickEl(rowSel(await idByName('甲'), 'include'));
+    check('回帰: 行動中より前の甲を除外・復帰しても行動中は乙のまま', await curIs('乙'));
+    const logsBeforeSort = await cdp.eval(`document.querySelectorAll('#log-list li').length`);
+    await clickEl('#btn-sort-dex');
+    check('回帰: 並びが変わらないDEX再整列は行動中・ログとも変えない',
+      (await curIs('乙')) && (await cdp.eval(`document.querySelectorAll('#log-list li').length`)) === logsBeforeSort);
+    await clickEl('#btn-undo');
+    check('回帰: 直前のUndoは再整列ではなく甲の復帰を取り消す（画面とUndoの整合）',
+      (await curIs('乙')) && (await cdp.eval(`document.querySelector('#order-list .order-item[data-id="${await idByName('甲')}"]').classList.contains('excluded')`)));
+    await clickEl(rowSel(await idByName('甲'), 'include'));
+    await clickEl(rowSel(await idByName('丁'), 'up'));
+    await clickEl(rowSel(await idByName('丁'), 'up'));
+    await clickEl(rowSel(await idByName('丁'), 'up'));
+    check('回帰: 上下入れ替えで丁を先頭にしても行動中は乙のまま', (await curIs('乙')) && (await orderNamesNow())[0] === '丁');
+    await clickEl('#btn-sort-dex');
+    check('回帰: DEX順に再整列しても行動中は乙のまま',
+      (await curIs('乙')) && JSON.stringify(await orderNamesNow()) === JSON.stringify(['甲', '乙', '丙', '丁']));
+    await addPiece('戊', 'PC', 99, 10);
+    check('回帰: 先頭に入る駒を追加しても行動中は乙のまま', (await curIs('乙')) && (await orderNamesNow())[0] === '戊');
+    await cdp.eval(`location.reload(); true`);
+    await sleep(300);
+    await waitFor(() => cdp.eval('document.body && document.body.dataset.ready === "true"'));
+    await cdp.eval(`window.confirm = () => true; true`);
+    await clickEl(rowSel(await idByName('丙'), 'delete'));
+    check('回帰: 再読込（自動保存から再開）後も手動指定が残り、削除で変わらない', await curIs('乙'));
+    await clickEl(rowSel(await idByName('乙'), 'delete'));
+    check('回帰: 行動中の乙自身を削除すると次の丁へ送り、ラウンドは進まない',
+      (await curIs('丁')) && (await cdp.eval(`document.getElementById('round-num').textContent`)) === '1');
+    await clickEl('#btn-undo');
+    await clickEl(rowSel(await idByName('乙'), 'exclude'));
+    check('回帰: 行動中の乙自身を除外すると次の丁へ送る', (await curIs('丁')) && (await cdp.eval(`document.getElementById('round-num').textContent`)) === '1');
+
+    // --- 除外駒を選択して射程表示 → PL表示で射程を出さない ---
+    const otsuId = await idByName('乙');
+    await clickEl(`#order-list .order-item[data-id="${otsuId}"] .ord-name`);
+    await cdp.eval(`(() => { const s = document.getElementById('range-show'); s.checked = true; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    const kpRange = await cdp.eval(`document.querySelectorAll('#range-layer .cell.range').length`);
+    check('KP表示では除外中の駒を選択して射程を表示できる', kpRange > 0, kpRange);
+    await clickEl('#btn-view-toggle');
+    check('PL表示では除外中の駒も射程も描画しない',
+      (await cdp.eval(`document.querySelectorAll('#range-layer .cell.range').length`)) === 0
+      && !(await cdp.eval(`!!document.querySelector('#piece-layer .piece[data-id="${otsuId}"]')`)));
+    await clickEl('#btn-view-toggle');
+    check('KP表示に戻すと射程が再表示される', (await cdp.eval(`document.querySelectorAll('#range-layer .cell.range').length`)) === kpRange);
+    await cdp.screenshot('pinned-range');
+    await clickEl(rowSel(otsuId, 'include'));
+    const otsuPos = await cdp.eval(`(() => { const p = document.querySelector('#piece-layer .piece[data-id="${otsuId}"]'); return { x: parseInt(p.style.left, 10) / 56, y: parseInt(p.style.top, 10) / 56 }; })()`);
+    await cdp.eval(`document.querySelector('input[name=tool][value=mask-paint]').click(); true`);
+    const otsuCell = await cellCenter(otsuPos.x, otsuPos.y);
+    await cdp.click(otsuCell.x, otsuCell.y);
+    await clickEl('#btn-view-toggle');
+    check('PL表示ではマスク下の駒の射程も描画しない',
+      (await cdp.eval(`document.querySelectorAll('#range-layer .cell.range').length`)) === 0
+      && !(await cdp.eval(`!!document.querySelector('#piece-layer .piece[data-id="${otsuId}"]')`)));
+    await clickEl('#btn-view-toggle');
+    check('KP表示ではマスク下の駒の射程を表示する', (await cdp.eval(`document.querySelectorAll('#range-layer .cell.range').length`)) === kpRange);
+    await cdp.eval(`document.querySelector('input[name=tool][value=move]').click(); true`);
 
     // --- スマホ幅 ---
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });

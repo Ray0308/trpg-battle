@@ -170,6 +170,19 @@ test('GAS: 保存して読込すると同じ状態が返り、版が増える', 
   assert.deepEqual(ctx.lockCalls, { wait: 2, release: 2 });
 });
 
+test('GAS: 除外中の駒 (excluded) を含む状態を保存・読込しても除外状態が残る', () => {
+  const C = require('../battle-core.js');
+  const s = C.createDefaultState();
+  const a = C.addPiece(s, { name: 'A', dex: 80 });
+  C.addPiece(s, { name: 'B', dex: 50 });
+  C.excludePiece(s, a.id);
+  const ctx = createContext();
+  assert.equal(post(ctx, { action: 'save', id: 'ex1', key: TEST_KEY, state: JSON.parse(JSON.stringify(s)) }).ok, true);
+  const loaded = C.normalizeState(post(ctx, { action: 'load', id: 'ex1', key: TEST_KEY }).state);
+  assert.equal(C.getPiece(loaded, a.id).excluded, true);
+  assert.equal(C.currentActor(loaded).name, 'B');
+});
+
 test('GAS: SPREADSHEET_ID のスプレッドシートを openById で開く', () => {
   const ctx = createContext();
   post(ctx, { action: 'save', id: 'o1', key: TEST_KEY, state: sampleState });

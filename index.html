@@ -3,8 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="app-version" content="20261224-2">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="style.css?v=20261224-2">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -73,6 +74,8 @@
           </div>
           <ol class="order-list" id="order-list"></ol>
           <p class="empty-note" id="order-empty">駒がありません。「駒の追加」から登録してください。</p>
+          <p class="note" id="order-excluded-note" hidden></p>
+          <p class="note kp-only">各行の「除外」で順送りから一時的に外し（「復帰」で元の位置へ）、「✕」で削除します。どちらも「元に戻す」で取り消せます。</p>
         </div>
       </details>
 
@@ -101,6 +104,7 @@
           <div class="row-actions">
             <button type="button" class="btn btn-sm btn-primary" id="btn-ccfolia-import">取り込み</button>
           </div>
+          <div class="import-result" id="ccfolia-result" role="status" aria-live="polite" hidden></div>
         </div>
       </details>
 
@@ -162,6 +166,7 @@
             <label class="block kp-only">メモ<textarea id="ed-memo" rows="3" maxlength="2000"></textarea></label>
             <div class="row-actions">
               <button type="button" class="btn btn-sm" id="ed-set-active">この駒を行動中にする</button>
+              <button type="button" class="btn btn-sm kp-only" id="ed-exclude">この駒を除外</button>
               <button type="button" class="btn btn-sm btn-danger kp-only" id="ed-delete">駒を削除</button>
             </div>
           </form>
@@ -243,7 +248,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js"></script>
-  <script src="app.js"></script>
+  <script src="battle-core.js?v=20261224-2"></script>
+  <script src="app.js?v=20261224-2"></script>
 </body>
 </html>

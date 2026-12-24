@@ -165,6 +165,292 @@ test('removePiece: 行動順と行動中インデックスを調整する', () =
   assert.equal(C.removePiece(s, 'nope'), null);
 });
 
+function idOf(s, name) {
+  return s.pieces.find((p) => p.name === name).id;
+}
+
+test('removePiece: 戦闘中に行動中の駒を消すと次の駒が行動中になり、ラウンドは進まない', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 50 }, { name: 'C', dex: 30 }]);
+  C.nextTurn(s); // A 行動済み、B 行動中
+  C.removePiece(s, idOf(s, 'B'));
+  assert.deepEqual(names(s), ['A', 'C']);
+  assert.equal(C.currentActor(s).name, 'C');
+  assert.equal(s.round, 1);
+  assert.equal(C.getPiece(s, idOf(s, 'A')).acted, true);
+});
+
+test('removePiece: 末尾の行動中の駒を消すとラウンドが進み、行動済みが解除される', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 50 }]);
+  C.nextTurn(s); // B 行動中
+  C.removePiece(s, idOf(s, 'B'));
+  assert.equal(s.round, 2);
+  assert.equal(C.currentActor(s).name, 'A');
+  assert.ok(s.pieces.every((p) => !p.acted));
+});
+
+test('removePiece: 開始前は先頭が行動中のまま、最後の1体を消すと行動中なし', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 50 }]);
+  C.removePiece(s, idOf(s, 'A'));
+  assert.equal(C.currentActor(s).name, 'B');
+  assert.equal(s.round, 1);
+  C.removePiece(s, idOf(s, 'B'));
+  assert.deepEqual(s.order, []);
+  assert.equal(C.currentActor(s), null);
+  assert.equal(C.nextTurn(s), null);
+});
+
+test('removePiece: 行動中より前の駒・除外中の駒を消しても行動中は変わらない', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 60 }, { name: 'C', dex: 40 }, { name: 'D', dex: 20 }]);
+  C.nextTurn(s);
+  C.nextTurn(s); // C 行動中
+  C.excludePiece(s, idOf(s, 'D'));
+  C.removePiece(s, idOf(s, 'A'));
+  assert.equal(C.currentActor(s).name, 'C');
+  C.removePiece(s, idOf(s, 'D'));
+  assert.equal(C.currentActor(s).name, 'C');
+  assert.deepEqual(names(s), ['B', 'C']);
+});
+
+test('excludePiece / includePiece: 行動順の位置は残したまま順送りで飛ばし、復帰で元の位置に戻る', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 60 }, { name: 'C', dex: 40 }]);
+  const b = idOf(s, 'B');
+  const r = C.excludePiece(s, b);
+  assert.equal(r.piece.excluded, true);
+  assert.equal(C.excludePiece(s, b), null, '二重除外は不可');
+  assert.deepEqual(names(s), ['A', 'B', 'C']);
+  assert.equal(C.countInTurn(s), 2);
+  assert.equal(C.isInTurn(s, b), false);
+  assert.equal(C.nextActor(s).name, 'C');
+
+  let info = C.nextTurn(s); // A → C (B を飛ばす)
+  assert.equal(C.getPiece(s, info.toId).name, 'C');
+  assert.equal(C.getPiece(s, b).acted, false);
+  info = C.nextTurn(s); // C → 新ラウンドで A
+  assert.equal(info.newRound, true);
+  assert.equal(C.currentActor(s).name, 'A');
+
+  assert.equal(C.includePiece(s, b).name, 'B');
+  assert.equal(C.includePiece(s, b), null, '除外中でなければ復帰不可');
+  assert.equal(C.currentActor(s).name, 'A');
+  assert.equal(C.nextActor(s).name, 'B');
+  C.nextTurn(s);
+  assert.equal(C.currentActor(s).name, 'B');
+});
+
+test('excludePiece: 行動中の駒を除外すると次へ送り、末尾ならラウンドを進める', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 60 }, { name: 'C', dex: 40 }]);
+  C.nextTurn(s); // B 行動中
+  let r = C.excludePiece(s, idOf(s, 'B'));
+  assert.equal(r.newRound, false);
+  assert.equal(C.currentActor(s).name, 'C');
+  r = C.excludePiece(s, idOf(s, 'C'));
+  assert.equal(r.newRound, true);
+  assert.equal(r.round, 2);
+  assert.equal(C.currentActor(s).name, 'A');
+  assert.equal(C.nextActor(s).name, 'A', '残り1体なら次も同じ駒');
+});
+
+test('excludePiece: 開始前に先頭を除外すると次の駒が先頭として行動中、追加・並べ替え・ラウンド更新も除外を飛ばす', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 60 }]);
+  C.excludePiece(s, idOf(s, 'A'));
+  assert.equal(C.currentActor(s).name, 'B');
+  assert.equal(C.isBattleStarted(s), false);
+  C.addPiece(s, { name: 'Z', dex: 10 });
+  assert.equal(C.currentActor(s).name, 'B');
+  C.sortOrderByDex(s);
+  assert.equal(C.currentActor(s).name, 'B');
+  C.startNewRound(s);
+  assert.equal(C.currentActor(s).name, 'B');
+  assert.equal(C.setActive(s, idOf(s, 'A')), false, '除外中の駒は行動中にできない');
+  assert.equal(C.setActive(s, idOf(s, 'Z')), true);
+});
+
+test('excludePiece: 全員除外すると行動中なし・順送り不可、復帰した駒が行動中になる', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 60 }]);
+  C.nextTurn(s); // 戦闘中、B 行動中
+  C.excludePiece(s, idOf(s, 'A'));
+  C.excludePiece(s, idOf(s, 'B'));
+  assert.equal(C.countInTurn(s), 0);
+  assert.equal(C.currentActor(s), null);
+  assert.equal(C.nextActor(s), null);
+  assert.equal(C.nextTurn(s), null);
+  C.includePiece(s, idOf(s, 'B'));
+  assert.equal(C.currentActor(s).name, 'B');
+});
+
+// ---------- 回帰: 第1ラウンド・全員未行動で KP が行動中を手動指定した場合 ----------
+
+function pinnedB() {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 60 }, { name: 'C', dex: 40 }, { name: 'D', dex: 20 }]);
+  assert.equal(C.setActive(s, idOf(s, 'B')), true);
+  assert.equal(C.currentActor(s).name, 'B');
+  assert.equal(s.round, 1);
+  assert.ok(s.pieces.every((p) => !p.acted));
+  assert.equal(C.isBattleStarted(s), false);
+  assert.equal(s.activePinned, true);
+  return s;
+}
+
+test('回帰(手動指定): 無関係な駒を削除しても行動中は変わらない', () => {
+  const s = pinnedB();
+  C.removePiece(s, idOf(s, 'C'));
+  assert.equal(C.currentActor(s).name, 'B');
+  C.removePiece(s, idOf(s, 'A')); // 行動中より前の駒
+  assert.equal(C.currentActor(s).name, 'B');
+  assert.deepEqual(names(s), ['B', 'D']);
+  assert.equal(s.round, 1);
+});
+
+test('回帰(手動指定): 無関係な駒を除外・復帰しても行動中は変わらない', () => {
+  const s = pinnedB();
+  C.excludePiece(s, idOf(s, 'C'));
+  assert.equal(C.currentActor(s).name, 'B');
+  C.excludePiece(s, idOf(s, 'A'));
+  assert.equal(C.currentActor(s).name, 'B');
+  C.includePiece(s, idOf(s, 'A'));
+  assert.equal(C.currentActor(s).name, 'B');
+  C.includePiece(s, idOf(s, 'C'));
+  assert.equal(C.currentActor(s).name, 'B');
+  assert.equal(C.nextActor(s).name, 'C');
+});
+
+test('回帰(手動指定): DEX順の再整列・上下入れ替え・駒追加でも行動中は変わらない', () => {
+  const s = pinnedB();
+  C.moveOrder(s, idOf(s, 'D'), -1);
+  C.moveOrder(s, idOf(s, 'D'), -1);
+  C.moveOrder(s, idOf(s, 'D'), -1); // D, A, B, C
+  assert.deepEqual(names(s), ['D', 'A', 'B', 'C']);
+  assert.equal(C.currentActor(s).name, 'B');
+  C.sortOrderByDex(s);
+  assert.deepEqual(names(s), ['A', 'B', 'C', 'D']);
+  assert.equal(C.currentActor(s).name, 'B');
+  C.addPiece(s, { name: 'Z', dex: 99 }); // 先頭に入る
+  assert.deepEqual(names(s), ['Z', 'A', 'B', 'C', 'D']);
+  assert.equal(C.currentActor(s).name, 'B');
+});
+
+test('回帰(手動指定): 並びが変わらない再整列は状態を一切変えない', () => {
+  const s = pinnedB();
+  const before = JSON.stringify(s);
+  C.sortOrderByDex(s);
+  assert.equal(JSON.stringify(s), before);
+  // 旧データ相当 (指定フラグなし) でも同じ
+  const legacy = JSON.parse(before);
+  delete legacy.activePinned;
+  const loaded = C.normalizeState(legacy);
+  const loadedBefore = JSON.stringify(loaded);
+  C.sortOrderByDex(loaded);
+  assert.equal(JSON.stringify(loaded), loadedBefore);
+  assert.equal(C.currentActor(loaded).name, 'B');
+});
+
+test('回帰(手動指定): 行動中の駒自身を削除・除外すると次の駒へ送り、ラウンドは進まない', () => {
+  let s = pinnedB();
+  C.removePiece(s, idOf(s, 'B'));
+  assert.equal(C.currentActor(s).name, 'C');
+  assert.equal(s.round, 1);
+  C.removePiece(s, idOf(s, 'A')); // 送られた C も以後維持される
+  assert.equal(C.currentActor(s).name, 'C');
+
+  s = pinnedB();
+  const r = C.excludePiece(s, idOf(s, 'B'));
+  assert.equal(r.newRound, false);
+  assert.equal(C.currentActor(s).name, 'C');
+  assert.equal(s.round, 1);
+  C.includePiece(s, idOf(s, 'B'));
+  assert.equal(C.currentActor(s).name, 'C');
+
+  // 末尾の駒を指定して削除すると先頭へ戻る (未行動のままラウンドは進めない)
+  s = pinnedB();
+  C.setActive(s, idOf(s, 'D'));
+  C.removePiece(s, idOf(s, 'D'));
+  assert.equal(C.currentActor(s).name, 'A');
+  assert.equal(s.round, 1);
+  assert.ok(s.pieces.every((p) => !p.acted));
+});
+
+test('回帰(手動指定): 最後の1体まで消すと指定は解除され、追加した駒は通常どおり先頭追従', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 60 }]);
+  C.setActive(s, idOf(s, 'B'));
+  C.removePiece(s, idOf(s, 'A'));
+  C.removePiece(s, idOf(s, 'B'));
+  assert.equal(s.activePinned, false);
+  C.addPiece(s, { name: 'X', dex: 10 });
+  C.addPiece(s, { name: 'Y', dex: 90 });
+  assert.equal(C.currentActor(s).name, 'Y');
+});
+
+test('回帰(手動指定): 順送り・ラウンド更新で指定は解除され、以後は通常の順送り', () => {
+  const s = pinnedB();
+  C.nextTurn(s); // B 行動済み → C
+  assert.equal(C.currentActor(s).name, 'C');
+  C.nextTurn(s);
+  const info = C.nextTurn(s); // D の次 → ラウンド2
+  assert.equal(info.newRound, true);
+  assert.equal(s.activePinned, false);
+  assert.equal(C.currentActor(s).name, 'A');
+
+  const s2 = pinnedB();
+  C.startNewRound(s2);
+  assert.equal(s2.activePinned, false);
+  assert.equal(C.currentActor(s2).name, 'A');
+});
+
+test('回帰(手動指定): 指定は保存・読込で保持され、旧データでも先頭以外の行動中を手動指定として扱う', () => {
+  const s = pinnedB();
+  const json = JSON.parse(JSON.stringify(s));
+  const loaded = C.normalizeState(json);
+  assert.deepEqual(loaded, json);
+  C.removePiece(loaded, idOf(loaded, 'C'));
+  assert.equal(C.currentActor(loaded).name, 'B');
+
+  const legacy = JSON.parse(JSON.stringify(s));
+  delete legacy.activePinned;
+  const fromLegacy = C.normalizeState(legacy);
+  assert.equal(fromLegacy.activePinned, true);
+  C.excludePiece(fromLegacy, idOf(fromLegacy, 'A'));
+  assert.equal(C.currentActor(fromLegacy).name, 'B');
+
+  const plain = JSON.parse(JSON.stringify(stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 60 }])));
+  delete plain.activePinned;
+  assert.equal(C.normalizeState(plain).activePinned, false);
+  plain.activePinned = 'yes';
+  assert.equal(C.normalizeState(plain).activePinned, false, '真偽値以外は指定なし');
+});
+
+test('normalizeState: excluded の無い旧データは除外なしとして読める (後方互換)', () => {
+  const old = {
+    version: 1,
+    board: { cols: 12, rows: 10, cellSize: 56, background: '' },
+    pieces: [
+      { id: 'a', name: 'A', faction: 'PC', dex: 80, hp: { cur: 10, max: 10 }, x: 0, y: 0, hidden: false, casting: false, acted: true },
+      { id: 'b', name: 'B', faction: '敵', dex: 50, hp: { cur: 5, max: 5 }, x: 1, y: 0, hidden: false, casting: false, acted: false }
+    ],
+    order: ['a', 'b'],
+    currentIndex: 1,
+    round: 3
+  };
+  const s = C.normalizeState({ format: 'trpg-battle', version: 1, state: old });
+  assert.ok(s.pieces.every((p) => p.excluded === false));
+  assert.equal(C.currentActor(s).name, 'B');
+  assert.equal(s.round, 3);
+  assert.equal(C.nextTurn(s).newRound, true);
+});
+
+test('normalizeState: excluded を保存・読込で保持し、行動中が除外中なら次の駒に補正する', () => {
+  const s = stateWith([{ name: 'A', dex: 80 }, { name: 'B', dex: 60 }, { name: 'C', dex: 40 }]);
+  C.nextTurn(s); // B 行動中
+  C.excludePiece(s, idOf(s, 'A'));
+  const json = JSON.parse(JSON.stringify(s));
+  assert.deepEqual(C.normalizeState(json), json);
+
+  json.currentIndex = 0; // 手編集等で行動中が除外中の駒を指している
+  const fixed = C.normalizeState(json);
+  assert.equal(C.currentActor(fixed).name, 'B');
+  json.pieces.forEach((p) => { p.excluded = 'yes'; }); // 真偽値以外は除外扱いしない
+  assert.ok(C.normalizeState(json).pieces.every((p) => p.excluded === false));
+});
+
 test('movePiece: 盤面内に吸着し、同位置は変更なし', () => {
   const s = stateWith([{ name: 'A', x: 1, y: 1 }]);
   const id = s.pieces[0].id;
@@ -322,6 +608,14 @@ test('parseCcfoliaCharacters: 不正JSON・空入力・kind 不一致・名前�
   assert.throws(() => C.parseCcfoliaCharacters({ kind: 'scene', data: { name: 'x' } }), /kind が "character" ではありません（scene）/);
   assert.throws(() => C.parseCcfoliaCharacters({ kind: 'character' }), /data/);
   assert.throws(() => C.parseCcfoliaCharacters(ccChar({ name: '  ' })), /キャラクター名（name）がありません/);
+});
+
+test('parseCcfoliaCharacters: 前後の空白・改行・BOM付きの貼り付けを受け付け、JSON以外の文字列はエラー', () => {
+  const parts = C.parseCcfoliaCharacters('\uFEFF\n  ' + CCFOLIA_SAMPLE + '\r\n\t');
+  assert.deepEqual([parts[0].name, parts[0].dex], ['浦井 京介 (うらい きょうすけ)', 40]);
+  assert.throws(() => C.parseCcfoliaCharacters('浦井 京介'), /JSONとして読み取れません/);
+  assert.throws(() => C.parseCcfoliaCharacters(''), /貼り付けてください/);
+  assert.throws(() => C.parseCcfoliaCharacters(null), /形式が正しくありません/);
 });
 
 test('parseCcfoliaCharacters: 配列の一部が壊れていれば全体をエラーにする', () => {

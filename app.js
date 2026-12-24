@@ -6,6 +6,8 @@
   'use strict';
 
   var C = window.BattleCore;
+  /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
+  var APP_VERSION = '20261224-2';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var PIECE_IMAGE_SIZE = 160;
@@ -31,9 +33,10 @@
   var state = C.createDefaultState();
   var history = new C.History(30);
   var settings = { viewMode: 'KP', gasUrl: '', gasId: '', gasKey: '' };
-  var ui = { selectedId: null, tool: 'move', drag: null, stroke: null };
+  var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [] };
   var saveTimer = null;
   var statusTimer = null;
+  var recentTimer = null;
 
   function byId(id) {
     return document.getElementById(id);
@@ -46,12 +49,27 @@
     return e;
   }
 
-  function showStatus(msg, isError) {
+  function showStatus(msg, isError, sticky) {
     var box = byId('status-msg');
     box.textContent = msg;
     box.classList.toggle('error', !!isError);
     clearTimeout(statusTimer);
-    statusTimer = setTimeout(function () { box.textContent = ''; }, isError ? 8000 : 3000);
+    if (!sticky) statusTimer = setTimeout(function () { box.textContent = ''; }, isError ? 8000 : 3000);
+  }
+
+  /** 古い index.html がキャッシュに残っていると無い要素があるため、後から追加した要素は存在確認して使う。 */
+  function on(id, type, handler) {
+    var node = byId(id);
+    if (node) node.addEventListener(type, handler);
+  }
+
+  function checkVersion() {
+    var meta = document.querySelector('meta[name="app-version"]');
+    var pageVersion = meta ? meta.getAttribute('content') : '';
+    if (pageVersion === APP_VERSION) return true;
+    showStatus('ページ（' + (pageVersion || '旧版') + '）とスクリプト（' + APP_VERSION + '）の版が一致しません。' +
+      '古いファイルがブラウザに残っているため、Ctrl+Shift+R（スマホはページの再読み込み）で更新してください。', true, true);
+    return false;
   }
 
   function isPL() {
@@ -93,6 +111,7 @@
     }
     state = C.normalizeState(JSON.parse(snap));
     C.addLog(state, 'undo', '直前の操作を取り消しました');
+    clearImportResult();
     afterChange();
     showStatus('直前の操作を取り消しました');
   }
@@ -159,7 +178,7 @@
     byId('round-num').textContent = String(state.round);
     byId('current-name').textContent = pieceName(cur);
     byId('next-name').textContent = pieceName(next);
-    byId('btn-next').disabled = state.order.length === 0;
+    byId('btn-next').disabled = C.countInTurn(state) === 0;
     byId('btn-undo').disabled = !history.canUndo();
     document.body.classList.toggle('mode-pl', isPL());
     document.body.classList.toggle('mode-kp', !isPL());
@@ -208,11 +227,16 @@
     layer.replaceChildren(frag);
   }
 
+  /** PL 表示で盤面に出さない駒 (除外中・マスク下)。射程も出すと位置が漏れる。 */
+  function isHiddenFromPL(p) {
+    return isPL() && (p.excluded || C.hasCell(state.masks, p.x, p.y));
+  }
+
   function renderRangeLayer() {
     var layer = byId('range-layer');
     var frag = document.createDocumentFragment();
     var p = selectedPiece();
-    if (state.range.show && p) {
+    if (state.range.show && p && !isHiddenFromPL(p)) {
       C.cellsInRange(p.x, p.y, state.range.radius, state.board.cols, state.board.rows, state.range.metric)
         .forEach(function (c) {
           var div = el('div', 'cell range');
@@ -246,10 +270,12 @@
     var cur = C.currentActor(state);
     var cs = state.board.cellSize;
     state.pieces.forEach(function (p) {
-      if (isPL() && C.hasCell(state.masks, p.x, p.y)) return;
+      if (isHiddenFromPL(p)) return;
       var classes = ['piece', FACTION_CLASS[p.faction] || 'faction-other'];
       if (cur && cur.id === p.id) classes.push('active');
       if (p.acted) classes.push('acted');
+      if (p.excluded) classes.push('excluded');
+      if (ui.recentIds.indexOf(p.id) >= 0) classes.push('recent');
       if (p.hidden) classes.push('state-hidden');
       if (p.casting) classes.push('casting');
       if (p.id === ui.selectedId) classes.push('selected');
@@ -258,9 +284,10 @@
       div.dataset.id = p.id;
       div.style.left = p.x * cs + 'px';
       div.style.top = p.y * cs + 'px';
-      div.title = p.name + '（' + C.cellLabel(p.x, p.y) + '）';
+      div.title = p.name + '（' + C.cellLabel(p.x, p.y) + '）' + (p.excluded ? '【除外中】' : '');
       if (p.casting) div.insertAdjacentHTML('beforeend', MAGIC_CIRCLE_SVG);
       div.appendChild(buildToken(p));
+      if (p.excluded) div.appendChild(el('span', 'excluded-badge', '除外'));
       if (p.hp.max > 0) {
         var bar = el('div', 'hpbar');
         var fill = el('i');
@@ -277,44 +304,65 @@
     layer.replaceChildren(frag);
   }
 
+  function orderButton(act, text, label, className) {
+    var b = el('button', 'btn btn-xs' + (className ? ' ' + className : ''), text);
+    b.type = 'button';
+    b.dataset.act = act;
+    b.setAttribute('aria-label', label);
+    b.title = label;
+    return b;
+  }
+
   function renderOrder() {
     var list = byId('order-list');
     var frag = document.createDocumentFragment();
     var cur = C.currentActor(state);
+    var turnNo = 0;
+    var excludedCount = 0;
     state.order.forEach(function (id, i) {
       var p = C.getPiece(state, id);
       if (!p) return;
+      if (p.excluded) excludedCount += 1;
+      if (p.excluded && isPL()) return;
       var classes = ['order-item', FACTION_CLASS[p.faction] || 'faction-other'];
       if (cur && cur.id === p.id) classes.push('current');
       if (p.acted) classes.push('acted');
+      if (p.excluded) classes.push('excluded');
       if (p.id === ui.selectedId) classes.push('selected');
+      if (ui.recentIds.indexOf(p.id) >= 0) classes.push('recent');
       var li = el('li', classes.join(' '));
       li.dataset.id = p.id;
-      li.appendChild(el('span', 'ord-no', String(i + 1)));
+      li.appendChild(el('span', 'ord-no', p.excluded ? '除' : String(++turnNo)));
       var main = el('span', 'ord-main');
       main.appendChild(el('span', 'ord-name', p.name + (p.hidden ? '（隠蔽）' : '') + (p.casting ? '（詠唱）' : '')));
+      if (p.excluded) main.appendChild(el('span', 'ord-flag', '除外中（順送りで飛ばす）'));
       main.appendChild(el('span', 'ord-stats',
         'HP ' + p.hp.cur + '/' + p.hp.max + '　MP ' + p.mp.cur + '/' + p.mp.max + '　SAN ' + p.san.cur + '/' + p.san.max));
       li.appendChild(main);
       li.appendChild(el('span', 'ord-dex', 'DEX ' + p.dex));
       var moves = el('span', 'ord-move');
-      var up = el('button', 'btn btn-xs', '▲');
-      up.type = 'button';
-      up.dataset.act = 'up';
-      up.setAttribute('aria-label', p.name + 'を1つ上へ');
+      var up = orderButton('up', '▲', p.name + 'を1つ上へ');
       up.disabled = i === 0;
-      var down = el('button', 'btn btn-xs', '▼');
-      down.type = 'button';
-      down.dataset.act = 'down';
-      down.setAttribute('aria-label', p.name + 'を1つ下へ');
+      var down = orderButton('down', '▼', p.name + 'を1つ下へ');
       down.disabled = i === state.order.length - 1;
       moves.appendChild(up);
       moves.appendChild(down);
       li.appendChild(moves);
+      var acts = el('span', 'ord-act kp-only');
+      acts.appendChild(p.excluded
+        ? orderButton('include', '復帰', p.name + 'を行動順に復帰', 'btn-include')
+        : orderButton('exclude', '除外', p.name + 'を除外（順送りで飛ばす）', 'btn-exclude'));
+      acts.appendChild(orderButton('delete', '✕', p.name + 'を削除', 'btn-danger'));
+      li.appendChild(acts);
       frag.appendChild(li);
     });
     list.replaceChildren(frag);
     byId('order-empty').hidden = state.order.length > 0;
+    var note = byId('order-excluded-note');
+    if (note) {
+      note.hidden = excludedCount === 0 || isPL();
+      note.textContent = '除外中 ' + excludedCount + '件: 順送りで飛ばします。「復帰」で元の位置に戻ります。';
+    }
   }
 
   function setFieldValue(id, value) {
@@ -340,6 +388,9 @@
     setFieldValue('ed-acted', p.acted);
     setFieldValue('ed-image', p.image.indexOf('data:') === 0 ? '（ファイルから読み込んだ画像）' : p.image);
     setFieldValue('ed-memo', p.memo);
+    var excludeBtn = byId('ed-exclude');
+    if (excludeBtn) excludeBtn.textContent = p.excluded ? '除外から復帰' : 'この駒を除外';
+    byId('ed-set-active').disabled = !!p.excluded;
   }
 
   function formatTime(t) {
@@ -563,15 +614,71 @@
     if (!li) return;
     var id = li.dataset.id;
     var btn = e.target.closest('button[data-act]');
-    if (btn) {
-      var delta = btn.dataset.act === 'up' ? -1 : 1;
+    if (!btn) {
+      selectPiece(id);
+      return;
+    }
+    var act = btn.dataset.act;
+    if (act === 'delete') {
+      deletePiece(id);
+    } else if (act === 'exclude') {
+      excludePiece(id);
+    } else if (act === 'include') {
+      includePiece(id);
+    } else {
+      var delta = act === 'up' ? -1 : 1;
       commit(function () {
         if (!C.moveOrder(state, id, delta)) return false;
         C.addLog(state, 'order', '行動順変更: ' + C.getPiece(state, id).name + 'を' + (delta < 0 ? '上' : '下') + 'へ');
       });
-      return;
     }
-    selectPiece(id);
+  }
+
+  /** 行動中の駒の削除・除外で行動中が移った (ラウンドが進んだ) ことをログに残す。 */
+  function logTurnPassed(beforeCurId, beforeRound) {
+    var cur = C.currentActor(state);
+    if (!beforeCurId || (cur && cur.id === beforeCurId)) return;
+    C.addLog(state, 'turn', '行動中を変更: ' + pieceName(cur));
+    if (state.round !== beforeRound) C.addLog(state, 'round', 'ラウンド' + state.round + '開始');
+  }
+
+  function deletePiece(id) {
+    var p = C.getPiece(state, id);
+    if (!p) return;
+    if (!window.confirm('「' + p.name + '」を削除しますか？（元に戻すで復元できます）')) return;
+    var name = p.name;
+    var done = commit(function () {
+      var cur = C.currentActor(state);
+      var round = state.round;
+      if (!C.removePiece(state, id)) return false;
+      C.addLog(state, 'piece', '駒を削除: ' + name);
+      logTurnPassed(cur && cur.id === id ? id : null, round);
+      return true;
+    });
+    if (done) showStatus('「' + name + '」を削除しました（元に戻すで復元できます）');
+  }
+
+  function excludePiece(id) {
+    var done = commit(function () {
+      var cur = C.currentActor(state);
+      var round = state.round;
+      var r = C.excludePiece(state, id);
+      if (!r) return false;
+      C.addLog(state, 'order', '除外: ' + r.piece.name + '（順送りで飛ばします）');
+      logTurnPassed(cur && cur.id === id ? id : null, round);
+      return r.piece;
+    });
+    if (done) showStatus('「' + done.name + '」を除外しました。行動順の「復帰」で戻せます');
+  }
+
+  function includePiece(id) {
+    var done = commit(function () {
+      var p = C.includePiece(state, id);
+      if (!p) return false;
+      C.addLog(state, 'order', '復帰: ' + p.name);
+      return p;
+    });
+    if (done) showStatus('「' + done.name + '」を行動順に復帰しました');
   }
 
   // ---------- 駒の追加・編集 ----------
@@ -596,13 +703,69 @@
     }
   }
 
+  /** 取り込みボタン直下の結果欄に表示する (画面上部のステータスは操作中に見えないため)。 */
+  function setImportResult(title, lines, isError) {
+    var box = byId('ccfolia-result');
+    if (!box) return;
+    var list = el('ul');
+    lines.forEach(function (t) { list.appendChild(el('li', '', t)); });
+    box.replaceChildren(el('strong', '', (isError ? '✖ ' : '✔ ') + title), list);
+    box.className = 'import-result ' + (isError ? 'error' : 'ok');
+    box.hidden = false;
+  }
+
+  function clearImportResult() {
+    var box = byId('ccfolia-result');
+    if (!box) return;
+    box.hidden = true;
+    box.replaceChildren();
+  }
+
+  /** 順送り対象の中で何番目か (除外中は 0)。 */
+  function turnNumber(id) {
+    var n = 0;
+    for (var i = 0; i < state.order.length; i++) {
+      if (C.isInTurn(state, state.order[i])) n += 1;
+      if (state.order[i] === id) return C.isInTurn(state, id) ? n : 0;
+    }
+    return 0;
+  }
+
+  /** ページ全体はスクロールさせず、盤面枠の中だけ動かして駒を見える位置に入れる。 */
+  function scrollPieceIntoBoard(p) {
+    var wrap = byId('board-wrap');
+    var cs = state.board.cellSize;
+    var left = p.x * cs;
+    var top = p.y * cs;
+    if (left < wrap.scrollLeft || left + cs > wrap.scrollLeft + wrap.clientWidth) wrap.scrollLeft = Math.max(0, left - cs);
+    if (top < wrap.scrollTop || top + cs > wrap.scrollTop + wrap.clientHeight) wrap.scrollTop = Math.max(0, top - cs);
+  }
+
+  function markRecent(ids) {
+    ui.recentIds = ids.slice();
+    clearTimeout(recentTimer);
+    recentTimer = setTimeout(function () {
+      ui.recentIds = [];
+      renderBoard();
+      renderOrder();
+    }, 5000);
+  }
+
   function onImportCcfolia() {
     var input = byId('ccfolia-json');
     var parts;
     try {
       parts = C.parseCcfoliaCharacters(input.value);
     } catch (err) {
+      if (!input.value.trim()) {
+        setImportResult('貼り付けられたJSONがありません', [
+          'いあキャラのキャラクターページで「ココフォリア駒出力」を押してコピーし、上の欄に貼り付けてから「取り込み」を押してください。'
+        ], true);
+      } else {
+        setImportResult('取り込みに失敗しました（駒は追加していません）', [err.message], true);
+      }
       showStatus('いあキャラ取り込みに失敗しました: ' + err.message, true);
+      input.focus();
       return;
     }
     var faction = byId('add-faction').value;
@@ -614,7 +777,13 @@
       });
     });
     input.value = '';
+    markRecent(added.map(function (p) { return p.id; }));
     selectPiece(added[0].id);
+    scrollPieceIntoBoard(added[0]);
+    setImportResult(added.length + '件の駒を取り込みました（陣営: ' + faction + '）', added.map(function (p) {
+      return p.name + ' — 盤面 ' + C.cellLabel(p.x, p.y) + '・行動順 ' + turnNumber(p.id) + '番目・DEX ' + p.dex +
+        '・HP ' + p.hp.cur + '/' + p.hp.max + ' MP ' + p.mp.cur + '/' + p.mp.max + ' SAN ' + p.san.cur + '/' + p.san.max;
+    }).concat(['盤面と行動順で光っている駒が追加分です。「元に戻す」で取り消せます。']), false);
     showStatus('いあキャラから' + added.length + '件の駒を取り込みました（元に戻すで取り消せます）');
   }
 
@@ -717,17 +886,23 @@
 
   function deleteSelected() {
     var p = selectedPiece();
+    if (p) deletePiece(p.id);
+  }
+
+  function toggleExcludeSelected() {
+    var p = selectedPiece();
     if (!p) return;
-    if (!window.confirm('「' + p.name + '」を削除しますか？（元に戻すで復元できます）')) return;
-    commit(function () {
-      C.removePiece(state, p.id);
-      C.addLog(state, 'piece', '駒を削除: ' + p.name);
-    });
+    if (p.excluded) includePiece(p.id);
+    else excludePiece(p.id);
   }
 
   function setSelectedActive() {
     var p = selectedPiece();
     if (!p) return;
+    if (p.excluded) {
+      showStatus('除外中の駒は行動中にできません。先に「除外から復帰」してください', true);
+      return;
+    }
     commit(function () {
       if (!C.setActive(state, p.id)) return false;
       C.addLog(state, 'turn', '行動中を変更: ' + p.name);
@@ -1046,9 +1221,9 @@
 
     byId('btn-sort-dex').addEventListener('click', function () {
       commit(function () {
-        var before = state.order.join('|');
+        var before = state.order.join('|') + '#' + state.currentIndex;
         C.sortOrderByDex(state);
-        if (before === state.order.join('|')) return false;
+        if (before === state.order.join('|') + '#' + state.currentIndex) return false;
         C.addLog(state, 'order', '行動順をDEX順に並べ替え');
       });
     });
@@ -1057,6 +1232,7 @@
 
     byId('add-form').addEventListener('submit', onAddPiece);
     byId('btn-ccfolia-import').addEventListener('click', onImportCcfolia);
+    on('ccfolia-json', 'input', clearImportResult);
     var editor = byId('editor');
     editor.addEventListener('submit', function (e) { e.preventDefault(); });
     editor.addEventListener('change', onEditorChange);
@@ -1071,6 +1247,7 @@
       });
     });
     byId('ed-delete').addEventListener('click', deleteSelected);
+    on('ed-exclude', 'click', toggleExcludeSelected);
     byId('ed-set-active').addEventListener('click', setSelectedActive);
 
     byId('btn-d100').addEventListener('click', function () { roll('1D100'); });
@@ -1113,7 +1290,7 @@
     bind();
     renderSettingsForm();
     renderAll();
-    if (restored) showStatus('前回の戦闘を自動保存から再開しました');
+    if (checkVersion() && restored) showStatus('前回の戦闘を自動保存から再開しました');
     document.body.dataset.ready = 'true';
   }
 
