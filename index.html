@@ -93,6 +93,14 @@
             <label>HP最大<input type="number" id="add-hp" min="0" max="9999" value="10"></label>
             <button type="submit" class="btn btn-primary btn-wide">追加</button>
           </form>
+          <hr>
+          <label class="block">いあキャラから取り込み
+            <textarea id="ccfolia-json" rows="4" spellcheck="false" placeholder="いあキャラのココフォリア出力JSONを貼り付け（{&quot;kind&quot;:&quot;character&quot;, …}。複数キャラは配列でも可）"></textarea>
+          </label>
+          <p class="note">いあキャラの「ココフォリア駒出力」でコピーしたJSONを貼り付けて取り込みます。陣営は上の「陣営」の選択値を使います。URL・幸運・能力値・チャットパレットはメモ（KPのみ表示）に入ります。</p>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-ccfolia-import">取り込み</button>
+          </div>
         </div>
       </details>
 

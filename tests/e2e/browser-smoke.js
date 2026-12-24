@@ -270,6 +270,43 @@ async function main() {
     await cdp.eval(`window.confirm = () => true; document.getElementById('btn-undo').click(); true`);
     check('JSON読み込みをUndoで戻せる', (await cdp.eval(`document.querySelectorAll('#piece-layer .piece').length`)) === 3);
 
+    // --- いあキャラ (ココフォリア出力) 取り込み ---
+    const importCcfolia = (text, faction) => cdp.eval(`(() => {
+      document.getElementById('add-faction').value = ${JSON.stringify(faction)};
+      document.getElementById('ccfolia-json').value = ${JSON.stringify(text)};
+      document.getElementById('btn-ccfolia-import').click();
+      return true;
+    })()`);
+    await importCcfolia('{"kind":"character","data":{"name":"壊れ"', 'PC');
+    check('いあキャラ取り込み: 不正JSONはエラー表示で盤面を変えない',
+      (await cdp.eval(`document.querySelectorAll('#piece-layer .piece').length === 3 && document.getElementById('status-msg').classList.contains('error') && document.getElementById('status-msg').textContent.includes('JSON')`)));
+    const iaChara = {
+      kind: 'character',
+      data: {
+        name: '浦井 京介 (うらい きょうすけ)', initiative: 40, externalUrl: 'https://iachara.com/view/14394807', iconUrl: pngData,
+        commands: 'CC<={SAN} 【正気度ロール】\nCC<=65 【目星】\n',
+        status: [{ label: 'HP', value: 11, max: 11 }, { label: 'MP', value: 10, max: 10 }, { label: 'SAN', value: 57, max: 57 }, { label: '幸運', value: 60, max: 60 }],
+        params: [{ label: 'STR', value: '50' }, { label: 'DEX', value: '40' }, { label: 'MOV', value: '7' }]
+      }
+    };
+    await importCcfolia(JSON.stringify(iaChara), 'PC');
+    check('いあキャラ取り込み: 駒が追加される', (await cdp.eval(`document.querySelectorAll('#piece-layer .piece').length`)) === 4);
+    check('いあキャラ取り込み: ログに名前・陣営・DEX',
+      (await cdp.eval(`document.querySelector('#log-list li').textContent`)).includes('いあキャラ取り込み: 浦井 京介 (うらい きょうすけ)（PC / DEX 40）'));
+    const imported = await cdp.eval(`({
+      text: document.getElementById('ccfolia-json').value,
+      name: document.getElementById('ed-name').value,
+      hp: document.getElementById('ed-hp-cur').value + '/' + document.getElementById('ed-hp-max').value,
+      san: document.getElementById('ed-san-cur').value + '/' + document.getElementById('ed-san-max').value,
+      memo: document.getElementById('ed-memo').value,
+      img: !!document.querySelector('.piece.selected img')
+    })`);
+    check('いあキャラ取り込み: 入力欄クリア・先頭駒を選択・HP/SAN/画像/メモ反映',
+      imported.text === '' && imported.name === iaChara.data.name && imported.hp === '11/11' && imported.san === '57/57'
+      && imported.img && imported.memo.includes('幸運: 60/60') && imported.memo.includes('CC<=65 【目星】'), imported);
+    await cdp.eval(`document.getElementById('btn-undo').click(); true`);
+    check('いあキャラ取り込みをUndoで戻せる', (await cdp.eval(`document.querySelectorAll('#piece-layer .piece').length`)) === 3);
+
     // --- スマホ幅 ---
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     await sleep(300);

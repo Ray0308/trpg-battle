@@ -275,6 +275,96 @@ test('initials / cellLabel', () => {
   assert.equal(C.cellLabel(26, 0), 'AA1');
 });
 
+const CCFOLIA_SAMPLE = '{"kind":"character","data":{"name":"浦井 京介 (うらい きょうすけ)","initiative":40,"externalUrl":"https://iachara.com/view/14394807","iconUrl":"https://image.iaproject.app/55f766e7-802c-4ff2-b547-38559920d07b","commands":"CC<={SAN} 【正気度ロール】\\nCC<=65 【目星】\\n","status":[{"label":"HP","value":11,"max":11},{"label":"MP","value":10,"max":10},{"label":"SAN","value":57,"max":57},{"label":"幸運","value":60,"max":60}],"params":[{"label":"STR","value":"50"},{"label":"CON","value":"50"},{"label":"POW","value":"50"},{"label":"DEX","value":"40"},{"label":"APP","value":"50"},{"label":"SIZ","value":"65"},{"label":"INT","value":"80"},{"label":"EDU","value":"30"},{"label":"BLD","value":"0"},{"label":"MOV","value":"7"}]}}';
+
+function ccChar(data) {
+  return { kind: 'character', data: Object.assign({ name: 'テスト' }, data) };
+}
+
+test('parseCcfoliaCharacters: いあキャラのサンプルを駒に変換する', () => {
+  const parts = C.parseCcfoliaCharacters(CCFOLIA_SAMPLE);
+  assert.equal(parts.length, 1);
+  const p = parts[0];
+  assert.equal(p.name, '浦井 京介 (うらい きょうすけ)');
+  assert.equal(p.dex, 40);
+  assert.deepEqual(p.hp, { cur: 11, max: 11 });
+  assert.deepEqual(p.mp, { cur: 10, max: 10 });
+  assert.deepEqual(p.san, { cur: 57, max: 57 });
+  assert.equal(p.image, 'https://image.iaproject.app/55f766e7-802c-4ff2-b547-38559920d07b');
+  assert.equal(p.faction, undefined);
+  assert.match(p.memo, /https:\/\/iachara\.com\/view\/14394807/);
+  assert.match(p.memo, /幸運: 60\/60/);
+  assert.match(p.memo, /STR 50 \/ CON 50 \/ POW 50 \/ DEX 40 \/ APP 50 \/ SIZ 65 \/ INT 80 \/ EDU 30 \/ BLD 0 \/ MOV 7/);
+  assert.match(p.memo, /CC<=\{SAN\} 【正気度ロール】\nCC<=65 【目星】$/);
+
+  const s = C.createDefaultState();
+  const piece = C.addPiece(s, Object.assign({}, p, { faction: 'PC' }));
+  assert.equal(piece.faction, 'PC');
+  assert.equal(piece.dex, 40);
+  assert.deepEqual(piece.san, { cur: 57, max: 57 });
+  assert.equal(piece.memo, p.memo);
+});
+
+test('parseCcfoliaCharacters: オブジェクト・配列 (複数件)・data 無し形式を受け付ける', () => {
+  const sample = JSON.parse(CCFOLIA_SAMPLE);
+  assert.equal(C.parseCcfoliaCharacters(sample)[0].dex, 40);
+  const parts = C.parseCcfoliaCharacters(JSON.stringify([sample, ccChar({ name: '探索者B', initiative: '75' })]));
+  assert.deepEqual(parts.map((p) => [p.name, p.dex]), [['浦井 京介 (うらい きょうすけ)', 40], ['探索者B', 75]]);
+  const direct = C.parseCcfoliaCharacters({ name: '直接形式', initiative: 33 });
+  assert.deepEqual([direct[0].name, direct[0].dex], ['直接形式', 33]);
+});
+
+test('parseCcfoliaCharacters: 不正JSON・空入力・kind 不一致・名前なしは日本語エラー', () => {
+  assert.throws(() => C.parseCcfoliaCharacters('{"kind":"character",'), /JSONとして読み取れません/);
+  assert.throws(() => C.parseCcfoliaCharacters('   '), /貼り付けてください/);
+  assert.throws(() => C.parseCcfoliaCharacters('[]'), /含まれていません/);
+  assert.throws(() => C.parseCcfoliaCharacters('123'), /形式が正しくありません/);
+  assert.throws(() => C.parseCcfoliaCharacters({ kind: 'scene', data: { name: 'x' } }), /kind が "character" ではありません（scene）/);
+  assert.throws(() => C.parseCcfoliaCharacters({ kind: 'character' }), /data/);
+  assert.throws(() => C.parseCcfoliaCharacters(ccChar({ name: '  ' })), /キャラクター名（name）がありません/);
+});
+
+test('parseCcfoliaCharacters: 配列の一部が壊れていれば全体をエラーにする', () => {
+  const input = [ccChar({ name: 'A' }), { kind: 'character', data: { initiative: 10 } }, ccChar({ name: 'C' })];
+  assert.throws(() => C.parseCcfoliaCharacters(input), /^Error: 2件目: キャラクター名/);
+});
+
+test('parseCcfoliaCharacters: initiative が無ければ params の DEX、それも無ければ 50', () => {
+  const fromParam = C.parseCcfoliaCharacters(ccChar({ params: [{ label: 'STR', value: '60' }, { label: 'DEX', value: '65' }] }));
+  assert.equal(fromParam[0].dex, 65);
+  const badInit = C.parseCcfoliaCharacters(ccChar({ initiative: 'abc', params: [{ label: 'DEX', value: 12 }] }));
+  assert.equal(badInit[0].dex, 12);
+  assert.equal(C.parseCcfoliaCharacters(ccChar({}))[0].dex, 50);
+});
+
+test('parseCcfoliaCharacters: status に無い HP/MP/SAN は createPiece の既定値になる', () => {
+  const [p] = C.parseCcfoliaCharacters(ccChar({ status: [{ label: 'HP', value: '8', max: '12' }] }));
+  assert.deepEqual(p.hp, { cur: 8, max: 12 });
+  assert.equal(p.mp, undefined);
+  assert.equal(p.san, undefined);
+  const piece = C.createPiece(p);
+  assert.deepEqual(piece.mp, { cur: 10, max: 10 });
+  assert.deepEqual(piece.san, { cur: 50, max: 50 });
+});
+
+test('parseCcfoliaCharacters: 危険な iconUrl は空にする', () => {
+  for (const bad of ['javascript:alert(1)', 'data:text/html;base64,AAAA', 'vbscript:x']) {
+    assert.equal(C.parseCcfoliaCharacters(ccChar({ iconUrl: bad }))[0].image, '', bad);
+  }
+  assert.equal(C.parseCcfoliaCharacters(ccChar({}))[0].image, '');
+});
+
+test('parseCcfoliaCharacters: メモは上限内に収め、URL・幸運・能力値を優先する', () => {
+  const [p] = C.parseCcfoliaCharacters(ccChar({
+    externalUrl: 'https://iachara.com/view/1',
+    status: [{ label: '幸運', value: 45, max: 50 }],
+    params: [{ label: 'STR', value: '50' }],
+    commands: 'x'.repeat(5000)
+  }));
+  assert.equal(p.memo.length, C.LIMITS.maxMemo);
+  assert.ok(p.memo.startsWith('いあキャラ: https://iachara.com/view/1\n幸運: 45/50\nSTR 50\n'));
+});
+
 test('addLog: 上限件数を超えると古いものから削除', () => {
   const s = C.createDefaultState();
   for (let i = 0; i < C.LIMITS.maxLog + 5; i++) C.addLog(s, 'info', 'log' + i, i);

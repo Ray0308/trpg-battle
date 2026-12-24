@@ -596,6 +596,28 @@
     }
   }
 
+  function onImportCcfolia() {
+    var input = byId('ccfolia-json');
+    var parts;
+    try {
+      parts = C.parseCcfoliaCharacters(input.value);
+    } catch (err) {
+      showStatus('いあキャラ取り込みに失敗しました: ' + err.message, true);
+      return;
+    }
+    var faction = byId('add-faction').value;
+    var added = commit(function () {
+      return parts.map(function (part) {
+        var p = C.addPiece(state, Object.assign({}, part, { faction: faction }));
+        C.addLog(state, 'piece', 'いあキャラ取り込み: ' + p.name + '（' + p.faction + ' / DEX ' + p.dex + '）');
+        return p;
+      });
+    });
+    input.value = '';
+    selectPiece(added[0].id);
+    showStatus('いあキャラから' + added.length + '件の駒を取り込みました（元に戻すで取り消せます）');
+  }
+
   function editSelected(mutate) {
     var id = ui.selectedId;
     if (!id) return;
@@ -1034,6 +1056,7 @@
     byId('order-list').addEventListener('click', onOrderClick);
 
     byId('add-form').addEventListener('submit', onAddPiece);
+    byId('btn-ccfolia-import').addEventListener('click', onImportCcfolia);
     var editor = byId('editor');
     editor.addEventListener('submit', function (e) { e.preventDefault(); });
     editor.addEventListener('change', onEditorChange);

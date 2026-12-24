@@ -524,6 +524,131 @@
     };
   }
 
+  // ---------- いあキャラ (ココフォリア駒出力) の取り込み ----------
+
+  var CCFOLIA_MAX_INPUT = 2000000;
+  var CCFOLIA_MAX_CHARS = 100;
+
+  /** 数値または数値文字列 ("40", " 11 ") を数値にする。解釈できなければ null。 */
+  function toNumOrNull(value) {
+    if (typeof value === 'number') return isFinite(value) ? value : null;
+    if (typeof value !== 'string' || !/^\s*[+-]?\d+(\.\d+)?\s*$/.test(value)) return null;
+    return parseFloat(value);
+  }
+
+  function findByLabel(list, labels) {
+    if (!Array.isArray(list)) return null;
+    for (var i = 0; i < list.length; i++) {
+      var e = list[i];
+      if (!e || typeof e !== 'object' || typeof e.label !== 'string') continue;
+      if (labels.indexOf(e.label.trim().toUpperCase()) >= 0) return e;
+    }
+    return null;
+  }
+
+  /** status の要素 {label, value, max} を {cur, max} にする。値が無ければ null (既定値に任せる)。 */
+  function ccfoliaStat(status, labels) {
+    var e = findByLabel(status, labels);
+    if (!e) return null;
+    var cur = toNumOrNull(e.value);
+    var max = toNumOrNull(e.max);
+    if (cur === null && max === null) return null;
+    if (max === null) max = cur;
+    if (cur === null) cur = max;
+    return { cur: cur, max: max };
+  }
+
+  function buildCcfoliaMemo(data) {
+    var head = [];
+    if (typeof data.externalUrl === 'string' && data.externalUrl.trim()) {
+      head.push('いあキャラ: ' + toStr(data.externalUrl.trim(), 500));
+    }
+    var luck = ccfoliaStat(data.status, ['幸運', 'LUCK']);
+    if (luck) head.push('幸運: ' + luck.cur + '/' + luck.max);
+    if (Array.isArray(data.params)) {
+      var params = data.params
+        .filter(function (p) { return p && typeof p === 'object' && typeof p.label === 'string' && p.label.trim(); })
+        .map(function (p) { return toStr(p.label.trim(), 20) + ' ' + toStr(p.value, 20); });
+      if (params.length) head.push(params.join(' / '));
+    }
+    var memo = toStr(head.join('\n'), LIMITS.maxMemo);
+    var commands = typeof data.commands === 'string' ? data.commands.replace(/\r\n?/g, '\n').trim() : '';
+    if (commands) {
+      var prefix = (memo ? '\n' : '') + '--- チャットパレット ---\n';
+      var room = LIMITS.maxMemo - memo.length - prefix.length;
+      if (room > 0) memo += prefix + commands.slice(0, room);
+    }
+    return memo;
+  }
+
+  function parseCcfoliaCharacter(item) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error('キャラクターデータの形式が正しくありません');
+    }
+    var data;
+    if (item.kind !== undefined) {
+      if (item.kind !== 'character') {
+        throw new Error('kind が "character" ではありません（' + toStr(item.kind, 30) + '）。いあキャラのココフォリア出力（キャラクター駒）を貼り付けてください');
+      }
+      data = item.data;
+      if (!data || typeof data !== 'object' || Array.isArray(data)) {
+        throw new Error('キャラクターデータ（data）がありません');
+      }
+    } else {
+      data = item.data && typeof item.data === 'object' && !Array.isArray(item.data) ? item.data : item;
+    }
+    var name = typeof data.name === 'string' || typeof data.name === 'number' ? String(data.name).trim() : '';
+    if (!name) throw new Error('キャラクター名（name）がありません');
+
+    var dex = toNumOrNull(data.initiative);
+    if (dex === null) {
+      var dexParam = findByLabel(data.params, ['DEX']);
+      dex = dexParam ? toNumOrNull(dexParam.value) : null;
+    }
+
+    var partial = {
+      name: name,
+      dex: dex === null ? 50 : dex,
+      image: sanitizeImage(data.iconUrl),
+      memo: buildCcfoliaMemo(data)
+    };
+    var stats = { hp: ['HP'], mp: ['MP'], san: ['SAN'] };
+    Object.keys(stats).forEach(function (key) {
+      var s = ccfoliaStat(data.status, stats[key]);
+      if (s) partial[key] = s;
+    });
+    return partial;
+  }
+
+  /**
+   * いあキャラのココフォリア出力 ({kind:"character", data:{...}}) を駒の partial 配列に変換する。
+   * input は JSON 文字列・オブジェクト・配列 (複数キャラ) を受け付ける。1件でも不正なら全体を Error にする。
+   * faction は含めない (呼び出し側で付与する)。
+   */
+  function parseCcfoliaCharacters(input) {
+    var value = input;
+    if (typeof value === 'string') {
+      var text = value.trim();
+      if (!text) throw new Error('取り込むJSONを貼り付けてください');
+      if (text.length > CCFOLIA_MAX_INPUT) throw new Error('JSONが大きすぎます');
+      try {
+        value = JSON.parse(text);
+      } catch (e) {
+        throw new Error('JSONとして読み取れません。いあキャラのココフォリア出力をそのまま貼り付けてください');
+      }
+    }
+    var list = Array.isArray(value) ? value : [value];
+    if (!list.length) throw new Error('キャラクターが含まれていません');
+    if (list.length > CCFOLIA_MAX_CHARS) throw new Error('一度に取り込めるのは' + CCFOLIA_MAX_CHARS + '件までです');
+    return list.map(function (item, i) {
+      try {
+        return parseCcfoliaCharacter(item);
+      } catch (e) {
+        throw new Error(list.length > 1 ? (i + 1) + '件目: ' + e.message : e.message);
+      }
+    });
+  }
+
   function addLog(state, type, text, now) {
     state.log.push({
       t: typeof now === 'number' ? now : Date.now(),
@@ -589,6 +714,7 @@
     cellsInRange: cellsInRange,
     parseDice: parseDice,
     rollDice: rollDice,
+    parseCcfoliaCharacters: parseCcfoliaCharacters,
     addLog: addLog,
     History: History
   };

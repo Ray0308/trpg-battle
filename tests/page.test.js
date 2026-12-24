@@ -60,6 +60,17 @@ test('ステータス編集欄の ID が app.js の規則 (ed-<stat>-<cur|max>) 
   }
 });
 
+test('いあキャラ取り込みUI (textarea・ボタン) が駒の追加パネルにあり、app.js から使われる', () => {
+  const addPanel = html.slice(html.indexOf('<summary>駒の追加</summary>'), html.indexOf('id="editor-panel"'));
+  const textarea = addPanel.match(/<textarea[^>]*id="ccfolia-json"[^>]*>/);
+  assert.ok(textarea, 'ccfolia-json');
+  assert.match(textarea[0], /placeholder="[^"]*いあキャラのココフォリア出力JSONを貼り付け/);
+  assert.match(addPanel, /<button[^>]*id="btn-ccfolia-import"/);
+  assert.match(appJs, /byId\('ccfolia-json'\)/);
+  assert.match(appJs, /byId\('btn-ccfolia-import'\)/);
+  assert.match(appJs, /C\.parseCcfoliaCharacters\(/);
+});
+
 test('JS ファイルが構文エラーなくパースできる', () => {
   for (const f of ['app.js', 'battle-core.js', path.join('gas', 'battle-state.gs')]) {
     assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }), f);
