@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-6';
+  var APP_VERSION = '20261230-7';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -40,7 +40,7 @@
   var history = new C.History(100);
   var settings = { viewMode: 'KP', moveRadius: 5, freeMove: false, plLockToken: null, kpCodeHash: null, animations: null };
   var plLocked = false;
-  var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [], attackFromId: null };
+  var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [], attackFromId: null, zoom: 1, pinch: null };
   var pendingFx = null; // 次回描画後に再生する更新アニメーション (差分)
   var pendingAttack = null; // 攻撃演出 {fromId, toId, damage}
   var suppressSlideIds = {}; // ドラッグ確定直後の二重スライド防止
@@ -295,12 +295,21 @@
     if (!from || !to || fromId === targetId) { renderBoard(); renderEditor(); return; }
     var dmgInput = byId('ed-attack-dmg');
     var dmg = C.toInt(dmgInput ? dmgInput.value : 0, 0, 0, C.LIMITS.maxStat);
+    var exprInput = byId('ed-attack-expr');
+    var dmgDetail = '';
+    if (exprInput && exprInput.value.trim()) {
+      try {
+        var rolled = C.rollDice(exprInput.value.trim());
+        dmg = Math.max(0, rolled.total);
+        dmgDetail = '（' + rolled.detail + '）';
+      } catch (err) { showStatus('ダメージ式エラー: ' + err.message, true); renderBoard(); renderEditor(); return; }
+    }
     pendingAttack = { fromId: fromId, toId: targetId, damage: dmg };
     var done = commit(function () {
       var old = to.hp.cur;
       if (dmg > 0) to.hp.cur = C.toInt(old - dmg, old, C.LIMITS.minStat, C.LIMITS.maxStat);
       C.addLog(state, 'attack', '攻撃: ' + from.name + ' → ' + to.name +
-        (dmg > 0 ? '（HP ' + old + ' → ' + to.hp.cur + '）' : '（演出のみ）'));
+        (dmg > 0 ? dmgDetail + '（HP ' + old + ' → ' + to.hp.cur + '）' : '（演出のみ）'));
       return true;
     });
     if (done === false) { pendingAttack = null; renderBoard(); renderEditor(); return; }
@@ -562,11 +571,39 @@
       bg.removeAttribute('src');
     }
 
+    bg.style.transform = 'translate(' + (b.bgX || 0) + 'px,' + (b.bgY || 0) + 'px) scale(' + ((b.bgScale || 100) / 100) + ')';
+    applyZoom();
     renderMoveLayer();
     renderRangeLayer();
     renderPieces();
+    renderCellLayer('wall-layer', state.walls || [], 'wall');
     renderCellLayer('warn-layer', state.warnings, 'warn');
     renderCellLayer('mask-layer', state.masks, 'mask');
+  }
+
+  function applyZoom() {
+    var board = byId('board');
+    var wrap = byId('board-wrap');
+    if (!board || !wrap) return;
+    var bw = state.board.cols * state.board.cellSize;
+    var bh = state.board.rows * state.board.cellSize;
+    board.style.transform = 'scale(' + ui.zoom + ')';
+    board.style.transformOrigin = '0 0';
+    board.style.marginRight = Math.max(0, bw * (ui.zoom - 1)) + 'px';
+    board.style.marginBottom = Math.max(0, bh * (ui.zoom - 1)) + 'px';
+    var label = byId('zoom-label');
+    if (label) label.textContent = Math.round(ui.zoom * 100) + '%';
+  }
+  function setZoom(z) {
+    ui.zoom = Math.max(0.2, Math.min(3, z));
+    applyZoom();
+  }
+  function zoomFit() {
+    var wrap = byId('board-wrap');
+    var bw = state.board.cols * state.board.cellSize;
+    var bh = state.board.rows * state.board.cellSize;
+    setZoom(Math.min(1, (wrap.clientWidth - 4) / bw, (wrap.clientHeight - 4) / bh));
+    wrap.scrollLeft = 0; wrap.scrollTop = 0;
   }
 
   function placeCell(div, x, y) {
@@ -615,13 +652,11 @@
     var frag = document.createDocumentFragment();
     var p = selectedPiece();
     if (!isPL() && activeTool() === 'move' && p && !isHiddenFromPL(p) && !ui.drag) {
-      C.cellsInRange(p.x, p.y, settings.moveRadius, state.board.cols, state.board.rows, 'chebyshev')
+      C.reachableCells(state, p, C.moveRadiusOf(state, p, settings.moveRadius))
         .forEach(function (c) {
-          if (c.x === p.x && c.y === p.y) return;
           var div = el('div', 'cell move-range');
           placeCell(div, c.x, c.y);
-          var d = Math.max(Math.abs(c.x - p.x), Math.abs(c.y - p.y));
-          div.appendChild(el('span', 'move-dist', String(d)));
+          div.appendChild(el('span', 'move-dist', String(c.d)));
           frag.appendChild(div);
         });
     }
@@ -667,10 +702,25 @@
       div.dataset.id = p.id;
       div.style.left = p.x * cs + 'px';
       div.style.top = p.y * cs + 'px';
+      div.style.width = (p.size || 1) * cs + 'px';
+      div.style.height = (p.size || 1) * cs + 'px';
       div.title = p.name + '（' + C.cellLabel(p.x, p.y) + '）' + (p.excluded ? '【除外中】' : '');
       if (p.casting) div.insertAdjacentHTML('beforeend', MAGIC_CIRCLE_SVG);
       div.appendChild(buildToken(p));
       if (p.excluded) div.appendChild(el('span', 'excluded-badge', '除外'));
+      var facing = el('span', 'facing-arrow', '▲');
+      facing.style.transform = 'rotate(' + ((p.facing || 0) * 45) + 'deg)';
+      div.appendChild(facing);
+      if (p.hp.max > 0 && p.hp.cur <= 0) div.appendChild(el('span', 'down-badge', '行動不能'));
+      if (p.statuses && p.statuses.length) {
+        var srow = el('span', 'piece-statuses');
+        p.statuses.forEach(function (st) {
+          var chip = el('span', 'status-chip', C.statusIcon(st.name) + (st.rounds !== null && st.rounds !== undefined ? st.rounds : ''));
+          chip.title = st.name + (st.rounds !== null && st.rounds !== undefined ? '（残り' + st.rounds + 'ラウンド）' : '');
+          srow.appendChild(chip);
+        });
+        div.appendChild(srow);
+      }
       if (p.hp.max > 0) {
         var bar = el('div', 'hpbar');
         var fill = el('i');
@@ -722,6 +772,14 @@
       if (cur && cur.id === p.id) main.appendChild(el('span', 'ord-current-badge', '▶ 行動中'));
       main.appendChild(el('span', 'ord-name', p.name + (p.hidden ? '（隠蔽）' : '') + (p.casting ? '（詠唱）' : '')));
       if (p.excluded) main.appendChild(el('span', 'ord-flag', '除外中（順送りで飛ばす）'));
+      var tie = state.order.some(function (oid) { var o = C.getPiece(state, oid); return o && o.id !== p.id && o.dex === p.dex; });
+      if (tie) main.appendChild(el('span', 'ord-flag', 'DEX同値'));
+      if (p.hp.max > 0 && p.hp.cur <= 0) main.appendChild(el('span', 'ord-flag down-flag', '行動不能（HP0）'));
+      if (p.statuses && p.statuses.length) {
+        main.appendChild(el('span', 'ord-statuses', p.statuses.map(function (st) {
+          return C.statusIcon(st.name) + st.name + (st.rounds !== null && st.rounds !== undefined ? ' 残' + st.rounds + 'R' : '');
+        }).join('　')));
+      }
       main.appendChild(el('span', 'ord-stats',
         'HP ' + p.hp.cur + '/' + p.hp.max + '　MP ' + p.mp.cur + '/' + p.mp.max + '　SAN ' + p.san.cur + '/' + p.san.max));
       li.appendChild(main);
@@ -738,6 +796,7 @@
       acts.appendChild(p.excluded
         ? orderButton('include', '復帰', p.name + 'を行動順に復帰', 'btn-include')
         : orderButton('exclude', '除外', p.name + 'を除外（順送りで飛ばす）', 'btn-exclude'));
+      if (!p.excluded) acts.appendChild(orderButton('delay', '待機', p.name + 'を待機（行動順の末尾へ）', 'btn-delay'));
       acts.appendChild(orderButton('delete', '✕', p.name + 'を削除', 'btn-danger'));
       li.appendChild(acts);
       frag.appendChild(li);
@@ -770,6 +829,10 @@
       setFieldValue('ed-' + k + '-cur', p[k].cur);
       setFieldValue('ed-' + k + '-max', p[k].max);
     });
+    setFieldValue('ed-mov', p.mov === null || p.mov === undefined ? '' : p.mov);
+    setFieldValue('ed-size', p.size || 1);
+    setFieldValue('ed-facing', p.facing || 0);
+    renderStatusList(p);
     setFieldValue('ed-hidden', p.hidden);
     setFieldValue('ed-casting', p.casting);
     setFieldValue('ed-acted', p.acted);
@@ -780,6 +843,23 @@
     byId('ed-set-active').disabled = !!p.excluded;
     var atkCancel = byId('ed-attack-cancel');
     if (atkCancel) atkCancel.hidden = !ui.attackFromId;
+  }
+
+  function renderStatusList(p) {
+    var box = byId('ed-status-list');
+    if (!box) return;
+    var frag = document.createDocumentFragment();
+    if (!p.statuses || !p.statuses.length) frag.appendChild(el('span', 'note', '状態なし'));
+    (p.statuses || []).forEach(function (st, i) {
+      var chip = el('span', 'status-chip-lg', C.statusIcon(st.name) + ' ' + st.name +
+        (st.rounds !== null && st.rounds !== undefined ? '（残り' + st.rounds + 'R）' : ''));
+      var x = el('button', 'btn btn-xs', '✕');
+      x.type = 'button'; x.dataset.statusIndex = String(i);
+      x.setAttribute('aria-label', st.name + 'を解除');
+      chip.appendChild(x);
+      frag.appendChild(chip);
+    });
+    box.replaceChildren(frag);
   }
 
   function formatTime(t) {
@@ -804,6 +884,8 @@
       frag.appendChild(li);
     }
     list.replaceChildren(frag);
+    var lc = byId('log-count');
+    if (lc) lc.textContent = state.log.length + '件（上限' + C.LIMITS.maxLog + '件）';
   }
 
   function renderBoardSettings() {
@@ -814,6 +896,10 @@
     byId('range-show').checked = state.range.show;
     byId('range-radius').value = state.range.radius;
     byId('range-metric').value = state.range.metric;
+    var ds = byId('down-skip'); if (ds) ds.checked = state.downSkip !== false;
+    var bs = byId('cfg-bg-scale'); if (bs) { bs.value = state.board.bgScale || 100; byId('bg-scale-label').textContent = (state.board.bgScale || 100) + '%'; }
+    var bx = byId('cfg-bg-x'); if (bx) bx.value = state.board.bgX || 0;
+    var by = byId('cfg-bg-y'); if (by) by.value = state.board.bgY || 0;
   }
 
   function renderSettingsForm() {
@@ -847,8 +933,8 @@
   function cellFromEvent(e) {
     var rect = byId('board').getBoundingClientRect();
     var cs = state.board.cellSize;
-    var x = Math.floor((e.clientX - rect.left) / cs);
-    var y = Math.floor((e.clientY - rect.top) / cs);
+    var x = Math.floor((e.clientX - rect.left) / (cs * ui.zoom));
+    var y = Math.floor((e.clientY - rect.top) / (cs * ui.zoom));
     if (x < 0 || y < 0 || x >= state.board.cols || y >= state.board.rows) return null;
     return { x: x, y: y };
   }
@@ -874,7 +960,7 @@
       var sel = selectedPiece();
       var cell = cellFromEvent(e);
       if (sel && cell && !isHiddenFromPL(sel) &&
-          Math.max(Math.abs(cell.x - sel.x), Math.abs(cell.y - sel.y)) <= settings.moveRadius &&
+          (settings.freeMove || C.canMoveTo(state, sel, cell, settings.moveRadius, false)) &&
           !(cell.x === sel.x && cell.y === sel.y)) {
         moveSelectedTo(cell);
       } else {
@@ -894,17 +980,25 @@
       });
       return;
     }
+    if (tool === 'wall') {
+      var won = !C.hasCell(state.walls, cell.x, cell.y);
+      ui.stroke = { snapshot: JSON.stringify(state), on: won, count: 0, pointerId: e.pointerId, key: 'walls' };
+      byId('board').setPointerCapture(e.pointerId);
+      paintCell(cell);
+      return;
+    }
     // マスク塗り/消しはドラッグ中のマスをまとめて 1 操作として記録する
-    ui.stroke = { snapshot: JSON.stringify(state), on: tool === 'mask-paint', count: 0, pointerId: e.pointerId };
+    ui.stroke = { snapshot: JSON.stringify(state), on: tool === 'mask-paint', count: 0, pointerId: e.pointerId, key: 'masks' };
     byId('board').setPointerCapture(e.pointerId);
     paintCell(cell);
   }
 
   function paintCell(cell) {
     if (!ui.stroke || !cell) return;
-    if (C.setCellFlag(state.masks, cell.x, cell.y, ui.stroke.on)) {
+    var key = ui.stroke.key || 'masks';
+    if (C.setCellFlag(state[key], cell.x, cell.y, ui.stroke.on)) {
       ui.stroke.count += 1;
-      renderCellLayer('mask-layer', state.masks, 'mask');
+      renderCellLayer(key === 'walls' ? 'wall-layer' : 'mask-layer', state[key], key === 'walls' ? 'wall' : 'mask');
     }
   }
 
@@ -923,7 +1017,8 @@
       history.push(stroke.snapshot);
       lastCommitKey = null;
       persistHistory();
-      C.addLog(state, 'mask', (stroke.on ? 'マスクを塗りました: ' : 'マスクを消しました: ') + stroke.count + 'マス');
+      var label = stroke.key === 'walls' ? '壁' : 'マスク';
+      C.addLog(state, stroke.key === 'walls' ? 'board' : 'mask', (stroke.on ? label + 'を設置しました: ' : label + 'を消しました: ') + stroke.count + 'マス');
       afterChange();
     }
   }
@@ -966,8 +1061,8 @@
 
   function dragTargetCell(d, e) {
     var cs = state.board.cellSize;
-    var left = d.originLeft + (e.clientX - d.startX);
-    var top = d.originTop + (e.clientY - d.startY);
+    var left = d.originLeft + (e.clientX - d.startX) / ui.zoom;
+    var top = d.originTop + (e.clientY - d.startY) / ui.zoom;
     return {
       left: left,
       top: top,
@@ -990,8 +1085,8 @@
     placeCell(ind, t.x, t.y);
     ind.hidden = false;
     var origin = C.getPiece(state, d.id);
-    var outOfRange = origin && !settings.freeMove && !e.shiftKey &&
-      !C.isMoveWithinRadius(origin, t, settings.moveRadius);
+    var outOfRange = origin && !settings.freeMove &&
+      !C.canMoveTo(state, origin, t, settings.moveRadius, !!e.shiftKey && !C.isWall(state, t.x, t.y));
     ind.classList.toggle('out-range', !!outOfRange);
     var label = byId('drop-label');
     if (label) label.textContent = C.cellLabel(t.x, t.y);
@@ -1016,10 +1111,11 @@
     }
     var t = dragTargetCell(d, e);
     var origin = C.getPiece(state, d.id);
-    if (origin && !settings.freeMove && !e.shiftKey &&
-        !C.isMoveWithinRadius(origin, t, settings.moveRadius)) {
+    if (origin && !settings.freeMove &&
+        !C.canMoveTo(state, origin, t, settings.moveRadius, !!e.shiftKey && !C.isWall(state, t.x, t.y))) {
       renderBoard();
-      showStatus('移動範囲（' + settings.moveRadius + 'マス）の外です。遠くへ置く場合はShiftを押しながら離すか、「移動制限なし」を入れてください', true);
+      showStatus(C.isWall(state, t.x, t.y) ? '壁マスには置けません'
+        : '移動範囲（' + C.moveRadiusOf(state, origin, settings.moveRadius) + 'マス）の外、または壁に遮られています。遠くへ置く場合はShiftを押しながら離すか、「移動制限なし」を入れてください', true);
       return;
     }
     suppressSlideIds[d.id] = true; // ドラッグで既に追従しているためスライド再生しない
@@ -1056,6 +1152,7 @@
     var to = C.getPiece(state, info.toId);
     C.addLog(state, 'turn', '順送り: ' + pieceName(from) + ' → ' + pieceName(to));
     if (info.newRound) C.addLog(state, 'round', 'ラウンド' + info.round + '開始');
+    (info.expired || []).forEach(function (ex) { C.addLog(state, 'stat', '状態終了: ' + ex.pieceName + '「' + ex.name + '」'); });
   }
 
   function nextTurn() {
@@ -1070,6 +1167,7 @@
     commit(function () {
       var r = C.startNewRound(state);
       C.addLog(state, 'round', 'ラウンド更新: ラウンド' + r + '開始（先頭: ' + pieceName(C.currentActor(state)) + '）');
+      (state.lastExpired || []).forEach(function (ex) { C.addLog(state, 'stat', '状態終了: ' + ex.pieceName + '「' + ex.name + '」'); });
     });
   }
 
@@ -1084,7 +1182,12 @@
     }
     if (isPL()) { selectPiece(id, true); return; }
     var act = btn.dataset.act;
-    if (act === 'delete') {
+    if (act === 'delay') {
+      commit(function () {
+        if (!C.delayTurn(state, id)) return false;
+        C.addLog(state, 'order', '待機: ' + C.getPiece(state, id).name + '（行動順の末尾へ）');
+      });
+    } else if (act === 'delete') {
       deletePiece(id);
     } else if (act === 'exclude') {
       excludePiece(id);
@@ -1234,13 +1337,30 @@
       return;
     }
     var faction = byId('add-faction').value;
+    var modeEl = byId('ccfolia-mode');
+    var mode = modeEl ? modeEl.value : 'overwrite';
+    var skipped = [];
     var added = commit(function () {
-      return parts.map(function (part) {
+      var out = [];
+      parts.forEach(function (part) {
+        var existing = state.pieces.filter(function (p) { return p.name === part.name; })[0];
+        if (existing && mode === 'skip') { skipped.push(part.name); return; }
+        if (existing && mode === 'overwrite') {
+          C.mergeImportedPiece(existing, part, faction);
+          C.addLog(state, 'piece', 'いあキャラ取り込み（上書き）: ' + existing.name);
+          out.push(existing);
+          return;
+        }
         var p = C.addPiece(state, Object.assign({}, part, { faction: faction }));
         C.addLog(state, 'piece', 'いあキャラ取り込み: ' + p.name + '（' + p.faction + ' / DEX ' + p.dex + '）');
-        return p;
+        out.push(p);
       });
+      return out;
     });
+    if (!added.length) {
+      setImportResult('同名キャラのためスキップしました', skipped.map(function (n) { return n + '（既存の駒を維持）'; }), false);
+      return;
+    }
     input.value = '';
     markRecent(added.map(function (p) { return p.id; }));
     selectPiece(added[0].id);
@@ -1248,7 +1368,7 @@
     setImportResult(added.length + '件の駒を取り込みました（陣営: ' + faction + '）', added.map(function (p) {
       return p.name + ' — 盤面 ' + C.cellLabel(p.x, p.y) + '・行動順 ' + turnNumber(p.id) + '番目・DEX ' + p.dex +
         '・HP ' + p.hp.cur + '/' + p.hp.max + ' MP ' + p.mp.cur + '/' + p.mp.max + ' SAN ' + p.san.cur + '/' + p.san.max;
-    }).concat(['盤面と行動順で光っている駒が追加分です。「元に戻す」で取り消せます。']), false);
+    }).concat(skipped.map(function (n) { return n + ' は同名のためスキップ'; })).concat(['盤面と行動順で光っている駒が対象です。「元に戻す」で取り消せます。']), false);
     showStatus('いあキャラから' + added.length + '件の駒を取り込みました（元に戻すで取り消せます）');
   }
 
@@ -1264,7 +1384,7 @@
 
   function onEditorChange(e) {
     var target = e.target;
-    if (!target || !target.id || target.id === 'ed-image-file' || target.id === 'ed-attack-dmg') return;
+    if (!target || !target.id || target.id === 'ed-image-file' || target.id === 'ed-attack-dmg' || target.id === 'ed-attack-expr' || /^ed-status-/.test(target.id)) return;
     var field = target.id;
     editSelected(function (p) {
       var m = /^ed-(hp|mp|san)-(cur|max)$/.exec(field);
@@ -1296,6 +1416,28 @@
           if (dex === p.dex) { target.value = dex; return false; }
           C.addLog(state, 'stat', '数値変更: ' + p.name + ' DEX ' + p.dex + ' → ' + dex);
           p.dex = dex;
+          return true;
+        }
+        case 'ed-mov': {
+          var mov = target.value === '' ? null : C.toInt(target.value, 5, 0, 30);
+          if (mov === p.mov) return false;
+          p.mov = mov;
+          C.addLog(state, 'stat', 'MOV変更: ' + p.name + ' ' + (mov === null ? '共通設定' : mov + 'マス'));
+          return true;
+        }
+        case 'ed-size': {
+          var size = C.toInt(target.value, 1, 1, 4);
+          if (size === p.size) return false;
+          p.size = size;
+          p.x = Math.min(p.x, Math.max(0, state.board.cols - size));
+          p.y = Math.min(p.y, Math.max(0, state.board.rows - size));
+          C.addLog(state, 'stat', '大きさ変更: ' + p.name + ' ' + size + '×' + size);
+          return true;
+        }
+        case 'ed-facing': {
+          var facing = C.toInt(target.value, 0, 0, 7);
+          if (facing === p.facing) return false;
+          p.facing = facing;
           return true;
         }
         case 'ed-hidden':
@@ -1487,7 +1629,7 @@
     commit(function () {
       if (!state[key].length) return false;
       state[key] = [];
-      C.addLog(state, key === 'masks' ? 'mask' : 'warn', text);
+      C.addLog(state, key === 'masks' ? 'mask' : (key === 'walls' ? 'board' : 'warn'), text);
     });
   }
 
@@ -1627,6 +1769,28 @@
       showStatus('「' + file.name + '」を読み込みました（元に戻すで読込前に戻せます）');
     };
     reader.readAsText(file);
+  }
+
+  function skillCheck() {
+    if (isPL()) return;
+    var skill = byId('skill-value') ? byId('skill-value').value : 50;
+    var bonus = byId('skill-bonus') ? parseInt(byId('skill-bonus').value, 10) : 0;
+    var r = C.rollSkillCheck(skill, bonus);
+    var label = byId('dice-label').value.trim().slice(0, 40);
+    var bpText = r.bonus > 0 ? 'ボーナス' + r.bonus : (r.bonus < 0 ? 'ペナルティ' + (-r.bonus) : '');
+    var detail = '1D100' + (bpText ? '（' + bpText + '）' : '') + ' → ' + r.value +
+      ' / 技能値' + r.skill + ' = ' + r.label;
+    var box = byId('dice-result');
+    box.className = 'dice-result ' + (r.success ? 'success' : 'fail');
+    box.replaceChildren(el('span', 'total', String(r.value)),
+      document.createTextNode('　' + (label ? label + '：' : '') + detail));
+    commit(function () { C.addLog(state, 'dice', '技能判定: ' + (label ? label + ' ' : '') + detail); });
+  }
+
+  function exportLogJson() {
+    download('trpg-battle-log-' + timestamp() + '.json',
+      JSON.stringify({ exportedAt: new Date().toISOString(), round: state.round, log: state.log }, null, 2),
+      'application/json');
   }
 
   function exportLogText() {
@@ -1857,6 +2021,92 @@
     byId('cfg-bg-file').addEventListener('change', onBgFile);
     byId('btn-bg-clear').addEventListener('click', clearBg);
     byId('btn-reset-all').addEventListener('click', resetAll);
+
+    on('btn-skill-check', 'click', skillCheck);
+    on('btn-log-export-json', 'click', exportLogJson);
+    on('btn-wall-clear', 'click', function () { clearList('walls', '壁を全消去'); });
+    on('down-skip', 'change', function (e) {
+      commit(function () {
+        state.downSkip = !!e.target.checked;
+        C.addLog(state, 'order', 'HP0の順送り: ' + (state.downSkip ? '行動不能として飛ばす' : '飛ばさない'));
+      });
+    });
+    on('btn-zoom-fit', 'click', zoomFit);
+    on('btn-zoom-100', 'click', function () { setZoom(1); });
+    on('btn-zoom-in', 'click', function () { setZoom(ui.zoom * 1.25); });
+    on('btn-zoom-out', 'click', function () { setZoom(ui.zoom / 1.25); });
+    ['cfg-bg-scale', 'cfg-bg-x', 'cfg-bg-y'].forEach(function (id) {
+      on(id, 'input', function (e) {
+        var v = parseInt(e.target.value, 10) || 0;
+        if (id === 'cfg-bg-scale') { state.board.bgScale = v; byId('bg-scale-label').textContent = v + '%'; }
+        if (id === 'cfg-bg-x') state.board.bgX = v;
+        if (id === 'cfg-bg-y') state.board.bgY = v;
+        renderBoard(); scheduleSave();
+      });
+    });
+    on('btn-bg-reset', 'click', function () {
+      commit(function () {
+        state.board.bgScale = 100; state.board.bgX = 0; state.board.bgY = 0;
+        C.addLog(state, 'board', '背景位置をリセット');
+      });
+      renderBoardSettings();
+    });
+    on('ed-status-preset', 'change', function (e) {
+      if (e.target.value) byId('ed-status-name').value = e.target.value;
+    });
+    on('ed-status-add', 'click', function () {
+      var name = byId('ed-status-name').value.trim().slice(0, 20);
+      if (!name) { showStatus('状態名を入力してください', true); return; }
+      var roundsRaw = byId('ed-status-rounds').value;
+      var rounds = roundsRaw === '' ? null : C.toInt(roundsRaw, 1, 1, 999);
+      editSelected(function (p) {
+        p.statuses = (p.statuses || []).filter(function (st) { return st.name !== name; });
+        p.statuses.push({ name: name, rounds: rounds });
+        C.addLog(state, 'stat', '状態付与: ' + p.name + '「' + name + '」' + (rounds ? '（' + rounds + 'ラウンド）' : ''));
+        return true;
+      });
+      byId('ed-status-name').value = ''; byId('ed-status-rounds').value = '';
+    });
+    on('ed-status-list', 'click', function (e) {
+      var btn = e.target.closest('button[data-status-index]');
+      if (!btn) return;
+      var idx = parseInt(btn.dataset.statusIndex, 10);
+      editSelected(function (p) {
+        if (!p.statuses || !p.statuses[idx]) return false;
+        var removed = p.statuses.splice(idx, 1)[0];
+        C.addLog(state, 'stat', '状態解除: ' + p.name + '「' + removed.name + '」');
+        return true;
+      });
+    });
+    // ピンチズーム: 2本指で盤面を拡大縮小 (駒ドラッグ中は開始しない)
+    var wrap = byId('board-wrap');
+    var pointers = {};
+    wrap.addEventListener('pointerdown', function (e) {
+      pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+      var ids = Object.keys(pointers);
+      if (ids.length === 2) {
+        var a = pointers[ids[0]], b = pointers[ids[1]];
+        ui.pinch = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: ui.zoom };
+        if (ui.drag) { ui.drag = null; renderBoard(); }
+        ui.stroke = null;
+      }
+    });
+    wrap.addEventListener('pointermove', function (e) {
+      if (!pointers[e.pointerId]) return;
+      pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+      var ids = Object.keys(pointers);
+      if (ui.pinch && ids.length === 2) {
+        var a = pointers[ids[0]], b = pointers[ids[1]];
+        var dist = Math.hypot(a.x - b.x, a.y - b.y);
+        if (ui.pinch.dist > 0) setZoom(ui.pinch.zoom * dist / ui.pinch.dist);
+      }
+    });
+    ['pointerup', 'pointercancel'].forEach(function (type) {
+      wrap.addEventListener(type, function (e) {
+        delete pointers[e.pointerId];
+        if (Object.keys(pointers).length < 2) ui.pinch = null;
+      });
+    });
 
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && ui.attackFromId) { cancelAttack(); return; }

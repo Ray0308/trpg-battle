@@ -151,7 +151,7 @@ test('秘匿: 隠蔽駒はPLの盤面・行動順・上部バーに出ない', (
 
 test('ドラッグ移動も移動範囲内まで（Shift／移動制限なしが逃げ道）', () => {
   assert.match(html, /id="move-free"/);
-  assert.match(appJs, /!C\.isMoveWithinRadius\(origin, t, settings\.moveRadius\)/);
+  assert.match(appJs, /!C\.canMoveTo\(state, origin, t, settings\.moveRadius/);
   assert.match(appJs, /settings\.freeMove/);
   assert.match(appJs, /e\.shiftKey/);
   assert.match(css, /\.drop-indicator\.out-range \{/);
@@ -250,4 +250,18 @@ test('アニメーション: 移動スライド・攻撃演出・トグルの導
   // 駒ラベルは頭3文字 (見切れ防止)、フルネームは title/aria-label と行動順・編集欄
   assert.match(appJs, /C\.pieceLabel\(p\.name\)/);
   assert.doesNotMatch(appJs, /'piece-name', p\.name/);
+});
+
+test('残課題: 状態・技能判定・ズーム・MOV・壁・背景調整・ログJSONの導線がある', () => {
+  for (const id of ['ed-status-add','ed-status-list','btn-skill-check','skill-value','skill-bonus',
+    'btn-zoom-fit','btn-zoom-100','ed-mov','ed-size','ed-facing','down-skip','ccfolia-mode',
+    'btn-log-export-json','cfg-bg-scale','cfg-bg-x','cfg-bg-y','btn-wall-clear','wall-layer']) {
+    assert.ok(html.includes('id="' + id + '"'), id);
+  }
+  assert.match(html, /value="wall"/);
+  assert.match(appJs, /C\.rollSkillCheck/);
+  assert.match(appJs, /C\.reachableCells/);
+  assert.match(appJs, /ui\.pinch/);
+  assert.match(appJs, /mergeImportedPiece/);
+  assert.match(appJs, /delayTurn/);
 });

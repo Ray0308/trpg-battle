@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-6">
+  <meta name="app-version" content="20261230-7">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-6">
+  <link rel="stylesheet" href="style.css?v=20261230-7">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -38,11 +38,13 @@
           <label class="tool"><input type="radio" name="tool" value="mask-paint"><span>マスク塗る</span></label>
           <label class="tool"><input type="radio" name="tool" value="mask-erase"><span>マスク消す</span></label>
           <label class="tool"><input type="radio" name="tool" value="warn"><span>予告範囲</span></label>
+          <label class="tool"><input type="radio" name="tool" value="wall"><span>壁</span></label>
         </div>
         <div class="tool-group">
           <button type="button" class="btn btn-sm" id="btn-mask-fill">全マスク</button>
           <button type="button" class="btn btn-sm" id="btn-mask-clear">マスク全消去</button>
           <button type="button" class="btn btn-sm" id="btn-warn-clear">予告全消去</button>
+          <button type="button" class="btn btn-sm" id="btn-wall-clear">壁全消去</button>
         </div>
         <div class="tool-group">
           <label class="inline">移動範囲 <input type="number" id="move-radius" min="1" max="30" value="5" class="num-sm"> マス</label>
@@ -56,6 +58,14 @@
           </select>
         </div>
       </div>
+      <div class="zoom-bar">
+        <button type="button" class="btn btn-sm" id="btn-zoom-fit">全体表示</button>
+        <button type="button" class="btn btn-sm" id="btn-zoom-100">100%</button>
+        <button type="button" class="btn btn-sm" id="btn-zoom-out" aria-label="縮小">−</button>
+        <span class="note" id="zoom-label">100%</span>
+        <button type="button" class="btn btn-sm" id="btn-zoom-in" aria-label="拡大">＋</button>
+        <span class="note">スマホは2本指ピンチでも拡大縮小できます</span>
+      </div>
       <div class="board-wrap" id="board-wrap">
         <div class="board tool-move" id="board">
           <img class="board-bg" id="board-bg" alt="" hidden>
@@ -64,6 +74,7 @@
           <div class="layer" id="range-layer"></div>
           <div class="layer" id="piece-layer"></div>
           <div class="layer" id="fx-layer" aria-hidden="true"></div>
+          <div class="layer" id="wall-layer"></div>
           <div class="layer" id="warn-layer"></div>
           <div class="layer" id="mask-layer"></div>
           <div class="drop-indicator" id="drop-indicator" hidden><span id="drop-label"></span></div>
@@ -82,6 +93,7 @@
             <button type="button" class="btn btn-sm" id="btn-sort-dex">DEX順に並べ替え</button>
             <button type="button" class="btn btn-sm" id="btn-new-round">ラウンド更新</button>
           </div>
+          <label class="inline kp-only"><input type="checkbox" id="down-skip" checked> HP0は行動不能として順送りで飛ばす</label>
           <ol class="order-list" id="order-list"></ol>
           <p class="empty-note" id="order-empty">駒がありません。「駒の追加」から登録してください。</p>
           <p class="note" id="order-excluded-note" hidden></p>
@@ -112,6 +124,13 @@
           </label>
           <p class="note">いあキャラの「ココフォリア駒出力」でコピーしたJSONを貼り付けて取り込みます。陣営は上の「陣営」の選択値を使います。URL・幸運・能力値・チャットパレットはメモ（KPのみ表示）に入ります。</p>
           <div class="row-actions">
+            <label class="inline">同名キャラ
+              <select id="ccfolia-mode">
+                <option value="overwrite">上書き</option>
+                <option value="skip">スキップ</option>
+                <option value="add">別駒として追加</option>
+              </select>
+            </label>
             <button type="button" class="btn btn-sm btn-primary" id="btn-ccfolia-import">取り込み</button>
           </div>
           <div class="import-result" id="ccfolia-result" role="status" aria-live="polite" hidden></div>
@@ -166,6 +185,28 @@
               <label class="inline"><input type="checkbox" id="ed-casting"> 詠唱中（魔法陣）</label>
               <label class="inline"><input type="checkbox" id="ed-acted"> 行動済み</label>
             </div>
+            <div class="form-grid">
+              <label>MOV（空欄=共通設定）<input type="number" id="ed-mov" min="0" max="30" placeholder="共通"></label>
+              <label>大きさ（マス）
+                <select id="ed-size"><option value="1">1×1</option><option value="2">2×2</option><option value="3">3×3</option><option value="4">4×4</option></select>
+              </label>
+              <label>向き
+                <select id="ed-facing"><option value="0">↑北</option><option value="1">↗北東</option><option value="2">→東</option><option value="3">↘南東</option><option value="4">↓南</option><option value="5">↙南西</option><option value="6">←西</option><option value="7">↖北西</option></select>
+              </label>
+            </div>
+            <fieldset class="status-box">
+              <legend>状態異常・継続効果</legend>
+              <div class="status-list" id="ed-status-list"></div>
+              <div class="dice-row">
+                <select id="ed-status-preset" aria-label="状態プリセット">
+                  <option value="">自由入力→</option><option>毒</option><option>気絶</option><option>伏せ</option><option>組み付き</option><option>出血</option><option>炎上</option><option>恐怖</option><option>魅了</option><option>麻痺</option><option>盲目</option>
+                </select>
+                <input type="text" id="ed-status-name" maxlength="20" placeholder="状態名" aria-label="状態名">
+                <input type="number" id="ed-status-rounds" min="1" max="999" placeholder="R数" class="num-sm" aria-label="残りラウンド（空欄=無期限）">
+                <button type="button" class="btn btn-sm" id="ed-status-add">付ける</button>
+              </div>
+              <p class="note">残りラウンドを入れるとラウンド更新で自動カウントダウンし、切れたら通知します。空欄は無期限。</p>
+            </fieldset>
             <label class="block">駒画像URL（未指定ならイニシャル表示）
               <input type="text" id="ed-image" placeholder="https://… または assets/koma.png">
             </label>
@@ -178,7 +219,8 @@
               <button type="button" class="btn btn-sm btn-attack" id="ed-attack" title="この駒で攻撃します。押したあと対象の駒をタップしてください">⚔ 攻撃</button>
               <label class="inline">ダメージ <input type="number" id="ed-attack-dmg" min="0" max="9999" value="0" class="num-sm" aria-label="攻撃ダメージ（0なら演出のみ）"></label>
               <button type="button" class="btn btn-sm" id="ed-attack-cancel" hidden>対象選択をやめる</button>
-              <span class="note">0なら演出のみ。対象をタップすると斬撃演出＋HP減少</span>
+              <label class="inline">式 <input type="text" id="ed-attack-expr" placeholder="1D6+1" class="dice-expr-sm" aria-label="ダメージ式（入れると対象確定時に振る）"></label>
+              <span class="note">ダメージ数値か式（式優先）。0・空欄なら演出のみ</span>
             </div>
             <div class="row-actions">
               <button type="button" class="btn btn-sm" id="ed-set-active">この駒を行動中にする</button>
@@ -208,6 +250,17 @@
             <button type="button" class="btn btn-sm" data-dice="1D10">1D10</button>
             <button type="button" class="btn btn-sm" data-dice="2D6">2D6</button>
           </div>
+          <hr>
+          <div class="dice-row">
+            <label class="inline">技能値 <input type="number" id="skill-value" min="0" max="999" value="50" class="num-sm"></label>
+            <select id="skill-bonus" aria-label="ボーナス・ペナルティダイス">
+              <option value="2">ボーナス2</option><option value="1">ボーナス1</option>
+              <option value="0" selected>通常</option>
+              <option value="-1">ペナルティ1</option><option value="-2">ペナルティ2</option>
+            </select>
+            <button type="button" class="btn btn-primary" id="btn-skill-check">技能判定</button>
+          </div>
+          <p class="note">CoC7版基準（クリティカル／イクストリーム／ハード／レギュラー／ファンブル）。用途欄に技能名を入れるとログに残ります。</p>
           <div class="dice-result" id="dice-result" aria-live="polite">―</div>
         </div>
       </details>
@@ -217,6 +270,8 @@
         <div class="panel-body">
           <div class="row-actions">
             <button type="button" class="btn btn-sm" id="btn-log-export">テキスト書き出し</button>
+            <button type="button" class="btn btn-sm" id="btn-log-export-json">JSON書き出し</button>
+            <span class="note" id="log-count"></span>
             <button type="button" class="btn btn-sm kp-only" id="btn-log-clear">ログ消去</button>
           </div>
           <ol class="log-list" id="log-list"></ol>
@@ -257,6 +312,13 @@
             <label class="btn btn-sm file-btn">画像ファイルを選択<input type="file" id="cfg-bg-file" accept="image/*" hidden></label>
             <button type="button" class="btn btn-sm" id="btn-bg-clear">背景を外す</button>
           </div>
+          <div class="bg-adjust">
+            <label class="block">背景の拡大率 <span id="bg-scale-label">100%</span>
+              <input type="range" id="cfg-bg-scale" min="20" max="400" step="5" value="100"></label>
+            <label class="block">背景の横位置 <input type="range" id="cfg-bg-x" min="-1000" max="1000" step="5" value="0"></label>
+            <label class="block">背景の縦位置 <input type="range" id="cfg-bg-y" min="-1000" max="1000" step="5" value="0"></label>
+            <button type="button" class="btn btn-sm" id="btn-bg-reset">背景位置をリセット</button>
+          </div>
           <hr>
           <label class="block">自動バックアップから復元（直近5世代）
             <select id="backup-select" aria-label="バックアップ世代"></select>
@@ -275,7 +337,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-6"></script>
-  <script src="app.js?v=20261230-6"></script>
+  <script src="battle-core.js?v=20261230-7"></script>
+  <script src="app.js?v=20261230-7"></script>
 </body>
 </html>

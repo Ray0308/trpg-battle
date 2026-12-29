@@ -21,7 +21,7 @@
     minRows: 4, maxRows: 60,
     minCell: 24, maxCell: 120,
     maxRadius: 60,
-    maxLog: 500,
+    maxLog: 5000,
     maxDiceTerms: 20,
     maxDiceCount: 100,
     maxDiceSides: 1000,
@@ -122,6 +122,24 @@
     return { cur: cur, max: max };
   }
 
+  var STATUS_PRESETS = ['毒','気絶','伏せ','組み付き','出血','炎上','恐怖','魅了','麻痺','盲目'];
+  function normalizeStatuses(list) {
+    var out = [];
+    (Array.isArray(list) ? list : []).slice(0, 12).forEach(function (st) {
+      if (!st || typeof st !== 'object') return;
+      var name = toStr(st.name, 20).trim();
+      if (!name) return;
+      var rounds = (st.rounds === null || st.rounds === undefined || st.rounds === '') ? null
+        : toInt(st.rounds, 1, 0, 999);
+      out.push({ name: name, rounds: rounds });
+    });
+    return out;
+  }
+  function statusIcon(name) {
+    var map = { '毒':'☠','気絶':'💫','伏せ':'⬇','組み付き':'🤼','出血':'🩸','炎上':'🔥','恐怖':'😱','魅了':'💗','麻痺':'⚡','盲目':'👁' };
+    return map[name] || '◆';
+  }
+
   function createPiece(partial, board) {
     var p = partial && typeof partial === 'object' ? partial : {};
     var b = board || { cols: LIMITS.maxCols, rows: LIMITS.maxRows };
@@ -136,19 +154,23 @@
       san: normalizeStat(p.san, 50),
       memo: toStr(p.memo, LIMITS.maxMemo),
       image: sanitizeImage(p.image),
-      x: toInt(p.x, 0, 0, b.cols - 1),
-      y: toInt(p.y, 0, 0, b.rows - 1),
+      x: toInt(p.x, 0, 0, Math.max(0, b.cols - toInt(p.size, 1, 1, 4))),
+      y: toInt(p.y, 0, 0, Math.max(0, b.rows - toInt(p.size, 1, 1, 4))),
       hidden: p.hidden === true,
       casting: p.casting === true,
       acted: p.acted === true,
-      excluded: p.excluded === true
+      excluded: p.excluded === true,
+      mov: (p.mov === null || p.mov === undefined || p.mov === '') ? null : toInt(p.mov, 5, 0, 30),
+      size: toInt(p.size, 1, 1, 4),
+      facing: toInt(p.facing, 0, 0, 7),
+      statuses: normalizeStatuses(p.statuses)
     };
   }
 
   function createDefaultState() {
     return {
       version: STATE_VERSION,
-      board: { cols: 12, rows: 10, cellSize: 56, background: '' },
+      board: { cols: 12, rows: 10, cellSize: 56, background: '', bgScale: 100, bgX: 0, bgY: 0 },
       pieces: [],
       order: [],
       currentIndex: 0,
@@ -156,6 +178,8 @@
       round: 1,
       masks: [],
       warnings: [],
+      walls: [],
+      downSkip: true,
       range: { show: false, radius: 3, metric: 'chebyshev' },
       log: []
     };
@@ -167,7 +191,10 @@
       cols: toInt(b.cols, 12, LIMITS.minCols, LIMITS.maxCols),
       rows: toInt(b.rows, 10, LIMITS.minRows, LIMITS.maxRows),
       cellSize: toInt(b.cellSize, 56, LIMITS.minCell, LIMITS.maxCell),
-      background: sanitizeImage(b.background)
+      background: sanitizeImage(b.background),
+      bgScale: toInt(b.bgScale, 100, 20, 400),
+      bgX: toInt(b.bgX, 0, -2000, 2000),
+      bgY: toInt(b.bgY, 0, -2000, 2000)
     };
   }
 
@@ -229,6 +256,8 @@
     }
     state.masks = normalizeCellList(raw.masks, state.board);
     state.warnings = normalizeCellList(raw.warnings, state.board);
+    state.walls = normalizeCellList(raw.walls, state.board);
+    state.downSkip = raw.downSkip !== false;
 
     var r = raw.range && typeof raw.range === 'object' ? raw.range : {};
     state.range = {
@@ -257,18 +286,65 @@
     return null;
   }
 
+  function pieceCells(p) {
+    var out = [];
+    for (var dy = 0; dy < (p.size || 1); dy++)
+      for (var dx = 0; dx < (p.size || 1); dx++) out.push({ x: p.x + dx, y: p.y + dy });
+    return out;
+  }
   function pieceAt(state, x, y, excludeId) {
     for (var i = 0; i < state.pieces.length; i++) {
       var p = state.pieces[i];
-      if (p.x === x && p.y === y && p.id !== excludeId) return p;
+      if (p.id !== excludeId && x >= p.x && x < p.x + (p.size || 1) && y >= p.y && y < p.y + (p.size || 1)) return p;
     }
     return null;
+  }
+  function isWall(state, x, y) { return hasCell(state.walls || [], x, y); }
+  function footprintBlocked(state, x, y, size) {
+    for (var dy = 0; dy < size; dy++) for (var dx = 0; dx < size; dx++)
+      if (isWall(state, x + dx, y + dy)) return true;
+    return false;
+  }
+  /** 壁を避けて到達できるマス (BFS、斜め可・壁の角抜け不可)。戻り値 [{x,y,d}] d=歩数。 */
+  function reachableCells(state, piece, radius) {
+    var size = piece.size || 1;
+    var seen = {}; var out = [];
+    var q = [{ x: piece.x, y: piece.y, d: 0 }];
+    seen[cellKey(piece.x, piece.y)] = true;
+    while (q.length) {
+      var cur = q.shift();
+      if (cur.d > 0) out.push(cur);
+      if (cur.d >= radius) continue;
+      for (var dy = -1; dy <= 1; dy++) for (var dx = -1; dx <= 1; dx++) {
+        if (!dx && !dy) continue;
+        var nx = cur.x + dx, ny = cur.y + dy;
+        if (nx < 0 || ny < 0 || nx + size > state.board.cols || ny + size > state.board.rows) continue;
+        if (seen[cellKey(nx, ny)]) continue;
+        if (footprintBlocked(state, nx, ny, size)) continue;
+        if (dx && dy && (footprintBlocked(state, cur.x + dx, cur.y, size) || footprintBlocked(state, cur.x, cur.y + dy, size))) continue;
+        seen[cellKey(nx, ny)] = true;
+        q.push({ x: nx, y: ny, d: cur.d + 1 });
+      }
+    }
+    return out;
+  }
+  function moveRadiusOf(state, piece, commonRadius) {
+    return (piece && piece.mov !== null && piece.mov !== undefined) ? piece.mov : commonRadius;
+  }
+  function canMoveTo(state, piece, to, commonRadius, free) {
+    if (!piece || !to) return false;
+    var size = piece.size || 1;
+    if (to.x < 0 || to.y < 0 || to.x + size > state.board.cols || to.y + size > state.board.rows) return false;
+    if (free) return true;
+    if (footprintBlocked(state, to.x, to.y, size)) return false;
+    var r = moveRadiusOf(state, piece, commonRadius);
+    return reachableCells(state, piece, r).some(function (c) { return c.x === to.x && c.y === to.y; });
   }
 
   function findFreeCell(state) {
     for (var y = 0; y < state.board.rows; y++) {
       for (var x = 0; x < state.board.cols; x++) {
-        if (!pieceAt(state, x, y)) return { x: x, y: y };
+        if (!pieceAt(state, x, y) && !isWall(state, x, y)) return { x: x, y: y };
       }
     }
     return { x: 0, y: 0 };
@@ -284,7 +360,9 @@
   /** 順送りの対象か (駒が存在し、除外されていない)。 */
   function isInTurn(state, id) {
     var p = typeof id === 'string' ? getPiece(state, id) : null;
-    return !!p && !p.excluded;
+    if (!p || p.excluded) return false;
+    if (state.downSkip !== false && p.hp.max > 0 && p.hp.cur <= 0) return false;
+    return true;
   }
 
   /** 行動順の from 番目から順送り対象を探す。wrap なら末尾の次は先頭から続ける。無ければ -1。 */
@@ -350,8 +428,22 @@
     state.currentIndex = Math.max(0, findInTurnIndex(state, from, true));
   }
 
+  /** ラウンド更新で状態の残りラウンドを減らし、切れたものを返す [{pieceId,name}]。 */
+  function tickStatuses(state) {
+    var expired = [];
+    state.pieces.forEach(function (p) {
+      p.statuses = (p.statuses || []).filter(function (st) {
+        if (st.rounds === null || st.rounds === undefined) return true;
+        st.rounds -= 1;
+        if (st.rounds <= 0) { expired.push({ pieceId: p.id, pieceName: p.name, name: st.name }); return false; }
+        return true;
+      });
+    });
+    return expired;
+  }
   function beginRound(state) {
     state.round += 1;
+    state.lastExpired = tickStatuses(state);
     state.pieces.forEach(function (p) { p.acted = false; });
     state.currentIndex = firstInTurnIndex(state);
     state.activePinned = false;
@@ -488,13 +580,32 @@
       fromId: from ? from.id : null,
       toId: state.order[state.currentIndex],
       newRound: newRound,
-      round: state.round
+      round: state.round,
+      expired: newRound ? (state.lastExpired || []) : []
     };
   }
 
   function startNewRound(state) {
     beginRound(state);
     return state.round;
+  }
+  /** 待機・遅延: 駒を行動順の末尾へ送る。行動中だったら次へ送る (行動済みにはしない)。 */
+  function delayTurn(state, id) {
+    var i = state.order.indexOf(id);
+    if (i < 0 || !isInTurn(state, id)) return false;
+    var wasCurrent = currentId(state) === id;
+    state.order.splice(i, 1);
+    state.order.push(id);
+    if (wasCurrent) {
+      var idx = findInTurnIndex(state, i, false);
+      if (idx >= 0) state.currentIndex = idx;
+      else if (state.order.length > 1) state.currentIndex = firstInTurnIndex(state);
+      state.activePinned = true;
+    } else {
+      var cur = currentId(state);
+      restoreCurrent(state, cur);
+    }
+    return true;
   }
 
   /** KP が行動中を明示指定する。以後は開始前でも他の駒の追加・削除・除外・復帰・並べ替えで行動中を変えない。 */
@@ -509,8 +620,8 @@
   function movePiece(state, id, x, y) {
     var p = getPiece(state, id);
     if (!p) return null;
-    var nx = toInt(x, p.x, 0, state.board.cols - 1);
-    var ny = toInt(y, p.y, 0, state.board.rows - 1);
+    var nx = toInt(x, p.x, 0, Math.max(0, state.board.cols - (p.size || 1)));
+    var ny = toInt(y, p.y, 0, Math.max(0, state.board.rows - (p.size || 1)));
     if (nx === p.x && ny === p.y) return null;
     var from = { x: p.x, y: p.y };
     p.x = nx;
@@ -525,11 +636,12 @@
       state.board.cellSize = toInt(cellSize, state.board.cellSize, LIMITS.minCell, LIMITS.maxCell);
     }
     state.pieces.forEach(function (p) {
-      p.x = Math.min(p.x, state.board.cols - 1);
-      p.y = Math.min(p.y, state.board.rows - 1);
+      p.x = Math.min(p.x, Math.max(0, state.board.cols - (p.size || 1)));
+      p.y = Math.min(p.y, Math.max(0, state.board.rows - (p.size || 1)));
     });
     state.masks = normalizeCellList(state.masks, state.board);
     state.warnings = normalizeCellList(state.warnings, state.board);
+    state.walls = normalizeCellList(state.walls || [], state.board);
   }
 
   function setCellFlag(list, x, y, on) {
@@ -643,6 +755,28 @@
       rolls: rolls,
       detail: normalized + ' → ' + parts.join('') + ' = ' + total
     };
+  }
+
+  /** CoC7版 1d100判定。bonus>0 ボーナス、<0 ペナルティ (十の位ダイス追加)。 */
+  function rollSkillCheck(skill, bonus, rng) {
+    var random = typeof rng === 'function' ? rng : Math.random;
+    var sk = toInt(skill, 0, 0, 999);
+    var bp = toInt(bonus, 0, -2, 2);
+    var units = Math.floor(random() * 10);
+    var tensCount = 1 + Math.abs(bp);
+    var tens = [];
+    for (var i = 0; i < tensCount; i++) tens.push(Math.floor(random() * 10));
+    var chosen = bp > 0 ? Math.min.apply(null, tens) : (bp < 0 ? Math.max.apply(null, tens) : tens[0]);
+    var value = (chosen === 0 && units === 0) ? 100 : chosen * 10 + units;
+    var level, label;
+    if (value === 1) { level = 'critical'; label = 'クリティカル'; }
+    else if (value === 100 || (sk < 50 && value >= 96)) { level = 'fumble'; label = 'ファンブル'; }
+    else if (value <= Math.floor(sk / 5)) { level = 'extreme'; label = 'イクストリーム成功'; }
+    else if (value <= Math.floor(sk / 2)) { level = 'hard'; label = 'ハード成功'; }
+    else if (value <= sk) { level = 'regular'; label = 'レギュラー成功'; }
+    else { level = 'fail'; label = '失敗'; }
+    return { skill: sk, bonus: bp, units: units, tens: tens, value: value, level: level, label: label,
+      success: ['critical','extreme','hard','regular'].indexOf(level) >= 0 };
   }
 
   // ---------- いあキャラ (ココフォリア駒出力) の取り込み ----------
@@ -770,6 +904,15 @@
     });
   }
 
+  /** 同名駒へ取り込み内容を上書きする (位置・状態・除外は維持)。 */
+  function mergeImportedPiece(piece, partial, faction) {
+    var fresh = createPiece(Object.assign({}, partial, { faction: faction || piece.faction }));
+    piece.name = fresh.name; piece.faction = fresh.faction; piece.dex = fresh.dex;
+    piece.hp = fresh.hp; piece.mp = fresh.mp; piece.san = fresh.san;
+    piece.memo = fresh.memo; if (fresh.image) piece.image = fresh.image;
+    return piece;
+  }
+
   function addLog(state, type, text, now) {
     state.log.push({
       t: typeof now === 'number' ? now : Date.now(),
@@ -820,7 +963,7 @@
 
   /** PL表示で秘匿する駒か (隠蔽・除外中・マスク下)。名前・位置・数値のいずれも出さない。 */
   function isSecretFromPL(state, p) {
-    return !!p && (p.hidden === true || p.excluded === true || hasCell(state.masks, p.x, p.y));
+    return !!p && (p.hidden === true || p.excluded === true || pieceCells(p).some(function (c) { return hasCell(state.masks, c.x, c.y); }));
   }
 
   /** PL表示用の名前。秘匿駒は「？？？」、駒なしは「―」。 */
@@ -1028,6 +1171,18 @@
     slideDurationMs: slideDurationMs,
     animationsEnabled: animationsEnabled,
     diffForAnimation: diffForAnimation,
+    STATUS_PRESETS: STATUS_PRESETS,
+    normalizeStatuses: normalizeStatuses,
+    statusIcon: statusIcon,
+    tickStatuses: tickStatuses,
+    pieceCells: pieceCells,
+    isWall: isWall,
+    reachableCells: reachableCells,
+    moveRadiusOf: moveRadiusOf,
+    canMoveTo: canMoveTo,
+    delayTurn: delayTurn,
+    rollSkillCheck: rollSkillCheck,
+    mergeImportedPiece: mergeImportedPiece,
     History: History
   };
 });

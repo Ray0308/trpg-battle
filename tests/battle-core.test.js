@@ -818,3 +818,67 @@ test('アニメーション差分: 移動・数値・追加・行動中・ラウ
   assert.deepEqual([none.moves.length, none.statChanges.length, none.roundChanged], [0, 0, false]);
   assert.equal(C.diffForAnimation(null, next).moves.length, 0);
 });
+
+test('状態異常: 残りラウンドがラウンド更新で減り、切れたら通知対象になる', () => {
+  const s = C.createDefaultState();
+  const p = C.addPiece(s, { name: 'A', statuses: [{ name: '毒', rounds: 2 }, { name: '伏せ', rounds: null }] });
+  C.startNewRound(s);
+  assert.deepEqual(p.statuses, [{ name: '毒', rounds: 1 }, { name: '伏せ', rounds: null }]);
+  C.startNewRound(s);
+  assert.deepEqual(p.statuses, [{ name: '伏せ', rounds: null }]);
+  assert.equal(s.lastExpired[0].name, '毒');
+});
+
+test('技能判定: CoC7版の成功度とボーナス/ペナルティ', () => {
+  const seq = (vals) => { let i = 0; return () => vals[i++]; };
+  assert.equal(C.rollSkillCheck(50, 0, seq([0.0, 0.0])).level, 'fumble'); // 100
+  assert.equal(C.rollSkillCheck(50, 0, seq([0.1, 0.0])).level, 'critical'); // 01
+  assert.equal(C.rollSkillCheck(50, 0, seq([0.0, 0.1])).level, 'extreme'); // 10
+  assert.equal(C.rollSkillCheck(50, 0, seq([0.5, 0.2])).level, 'hard'); // 25
+  assert.equal(C.rollSkillCheck(50, 0, seq([0.0, 0.4])).level, 'regular'); // 40
+  assert.equal(C.rollSkillCheck(50, 0, seq([0.0, 0.6])).level, 'fail'); // 60
+  assert.equal(C.rollSkillCheck(40, 0, seq([0.6, 0.9])).level, 'fumble'); // 96・技能50未満
+  const bonus = C.rollSkillCheck(50, 1, seq([0.5, 0.8, 0.2])); // 一の位5、十の位8/2→2
+  assert.equal(bonus.value, 25);
+  const penalty = C.rollSkillCheck(50, -1, seq([0.5, 0.8, 0.2]));
+  assert.equal(penalty.value, 85);
+});
+
+test('壁・MOV・大型駒: 到達範囲が壁で遮断され、駒ごとのMOVが優先される', () => {
+  const s = C.createDefaultState();
+  const p = C.addPiece(s, { name: 'A', x: 0, y: 0 });
+  s.walls = ['1,0', '1,1', '1,2'];
+  assert.equal(C.canMoveTo(s, p, { x: 2, y: 0 }, 5, false), false);
+  assert.equal(C.canMoveTo(s, p, { x: 1, y: 0 }, 5, false), false);
+  assert.equal(C.canMoveTo(s, p, { x: 0, y: 3 }, 5, false), true);
+  p.mov = 1;
+  assert.equal(C.canMoveTo(s, p, { x: 0, y: 3 }, 5, false), false);
+  const big = C.addPiece(s, { name: '巨', x: 3, y: 3, size: 2, facing: 2 });
+  assert.equal(C.pieceAt(s, 4, 4).id, big.id);
+  assert.equal(C.pieceCells(big).length, 4);
+});
+
+test('HP0は順送りで飛ばし、設定オフ・回復で戻る。待機は末尾へ送る', () => {
+  const s = C.createDefaultState();
+  const a = C.addPiece(s, { name: 'A', dex: 90, hp: { cur: 0, max: 10 } });
+  const b = C.addPiece(s, { name: 'B', dex: 80 });
+  const c = C.addPiece(s, { name: 'C', dex: 70 });
+  assert.equal(C.currentActor(s).id, b.id);
+  assert.equal(C.countInTurn(s), 2);
+  a.hp.cur = 3;
+  assert.equal(C.countInTurn(s), 3);
+  s.downSkip = false; a.hp.cur = 0;
+  assert.equal(C.countInTurn(s), 3);
+  s.downSkip = true; a.hp.cur = 3;
+  assert.equal(C.delayTurn(s, b.id), true);
+  assert.equal(s.order[s.order.length - 1], b.id);
+  assert.equal(C.currentActor(s).id, c.id);
+});
+
+test('いあキャラ上書き: 位置を維持して数値を更新する。ログ上限は5000', () => {
+  const s = C.createDefaultState();
+  const p = C.addPiece(s, { name: '探索者', x: 2, y: 2, hp: { cur: 5, max: 10 } });
+  C.mergeImportedPiece(p, { name: '探索者', dex: 77, hp: { cur: 9, max: 12 } }, 'PC');
+  assert.deepEqual([p.x, p.y, p.dex, p.hp.cur], [2, 2, 77, 9]);
+  assert.equal(C.LIMITS.maxLog, 5000);
+});
