@@ -178,7 +178,7 @@ test('世代バックアップと復元導線、保存失敗の常時警告', ()
 test('Undo/Redo: ボタン・ショートカット・履歴の永続化・連続操作の集約', () => {
   assert.match(html, /id="btn-redo"/);
   assert.match(appJs, /new C\.History\(100\)/);
-  assert.match(appJs, /key === 'z' && e\.shiftKey/);
+  assert.match(appJs, /action === 'redo'/); // Ctrl+Shift+Z/Y は core の shortcutAction で判定
   assert.match(appJs, /function persistHistory\(\)/);
   assert.match(appJs, /function loadHistory\(\)/);
   assert.match(appJs, /coalesceKey/);
@@ -233,7 +233,7 @@ test('アニメーション: 移動スライド・攻撃演出・トグルの導
   assert.match(appJs, /function startAttack\(\)/);
   assert.match(appJs, /function doAttack\(targetId\)/);
   assert.match(appJs, /'攻撃: ' \+ from\.name/);
-  assert.match(appJs, /e\.key === 'Escape' && ui\.attackFromId/);
+  assert.match(appJs, /C\.shortcutAction\(e,/); // Esc中止はショートカット判定経由
   // オフ設定と reduced-motion
   assert.match(appJs, /C\.animationsEnabled\(settings\.animations, reduced\)/);
   assert.match(appJs, /prefers-reduced-motion: reduce/);
@@ -264,4 +264,23 @@ test('残課題: 状態・技能判定・ズーム・MOV・壁・背景調整・
   assert.match(appJs, /ui\.pinch/);
   assert.match(appJs, /mergeImportedPiece/);
   assert.match(appJs, /delayTurn/);
+});
+
+test('使用感向上: ガイド・サンプル・クイックバー・ショートカット導線', () => {
+  for (const id of ['guide-panel', 'btn-sample', 'quick-bar', 'qb-name', 'qb-stats', 'qb-attack', 'qb-status', 'qb-active', 'qb-close']) {
+    assert.ok(html.includes('id="' + id + '"'), id + ' が index.html にある');
+  }
+  assert.ok(html.includes('サンプル戦闘を読み込む'));
+  assert.ok(html.includes('キーボード（PC）'));
+  assert.ok(html.includes('data-qb-delta="-5"') && html.includes('data-qb-delta="5"'));
+  assert.ok(html.includes('data-delta="-5"') && html.includes('data-delta="5"'), '編集欄にも±5');
+  // クイックバーは kp-only で、PLではCSSでも消える
+  assert.ok(/class="quick-bar kp-only"/.test(html));
+  assert.ok(css.includes('body.mode-pl .quick-bar'));
+  // アプリ側: サンプル読込は確認付き、ショートカットは core 判定経由
+  assert.ok(appJs.includes('createSampleState'));
+  assert.ok(appJs.includes('現在の盤面をサンプル戦闘で上書きしますか'));
+  assert.ok(appJs.includes('C.shortcutAction'));
+  assert.ok(appJs.includes('isTyping: isTypingTarget(e.target)'));
+  assert.ok(appJs.includes('renderQuickBar'));
 });

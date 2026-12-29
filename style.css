@@ -821,3 +821,25 @@ body.anim-off *, body.anim-off *::before, body.anim-off *::after {
 .dice-result.fail{border-color:#a03a3a}
 .dice-expr-sm{width:76px}
 .bg-adjust input[type=range]{width:100%}
+
+/* ---------- 操作ガイド・クイックバー (使用感向上) ---------- */
+.guide-body h3 { margin: 10px 0 2px; font-size: 13px; color: var(--accent); }
+.guide-body ul { margin: 2px 0 6px; padding-left: 18px; }
+.guide-body li { margin: 2px 0; }
+.guide-body kbd {
+  background: var(--panel-2); border: 1px solid var(--border); border-bottom-width: 2px;
+  border-radius: 4px; padding: 0 5px; font-family: inherit; font-size: 12px; white-space: nowrap;
+}
+.quick-bar {
+  position: sticky; bottom: 8px; z-index: 40;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+  margin-top: 8px; padding: 8px 10px;
+  background: linear-gradient(160deg, #262a36, #1b1e27);
+  border: 1px solid var(--accent); border-radius: 8px;
+  box-shadow: 0 6px 18px rgba(0,0,0,.55);
+}
+.quick-bar[hidden] { display: none; }
+.qb-name { font-weight: 700; font-size: 15px; }
+.qb-stats { color: var(--muted); font-size: 12px; }
+.qb-group { display: inline-flex; gap: 4px; }
+body.mode-pl .quick-bar { display: none !important; }

@@ -1114,6 +1114,61 @@
   }
 
 
+  /** 初見向けサンプル戦闘 (探索者3・敵3、壁・マスク・予告・状態異常の例入り)。 */
+  function createSampleState() {
+    var st = createDefaultState();
+    st.board = { cols: 12, rows: 10, cellSize: 56, background: '', bgScale: 100, bgX: 0, bgY: 0 };
+    st.walls = ['5,2', '5,3', '5,4', '5,6', '5,7'];
+    st.masks = ['9,0', '10,0', '11,0', '9,1', '10,1', '11,1'];
+    st.warnings = ['7,4', '7,5', '8,4', '8,5'];
+    addPiece(st, { name: '探索者A', faction: 'PC', dex: 70, x: 1, y: 4, hp: { cur: 12, max: 12 }, mp: { cur: 10, max: 10 }, san: { cur: 55, max: 60 }, memo: 'サンプル: 駒を選ぶと移動範囲が光ります' });
+    addPiece(st, { name: '探索者B', faction: 'PC', dex: 60, x: 1, y: 6, hp: { cur: 10, max: 11 }, mp: { cur: 12, max: 12 }, san: { cur: 48, max: 55 }, statuses: [{ name: '毒', rounds: 2 }] });
+    addPiece(st, { name: '案内人', faction: 'NPC', dex: 55, x: 2, y: 5, hp: { cur: 9, max: 9 }, mp: { cur: 8, max: 8 }, san: { cur: 40, max: 50 } });
+    addPiece(st, { name: '狂信者', faction: '敵', dex: 65, x: 8, y: 4, hp: { cur: 10, max: 10 }, mp: { cur: 6, max: 6 }, san: { cur: 0, max: 40 } });
+    addPiece(st, { name: '深きもの', faction: '敵', dex: 50, x: 9, y: 6, size: 2, hp: { cur: 18, max: 18 }, mp: { cur: 5, max: 5 }, san: { cur: 0, max: 30 } });
+    addPiece(st, { name: '待ち伏せ', faction: '敵', dex: 80, x: 10, y: 1, hidden: true, hp: { cur: 8, max: 8 }, mp: { cur: 4, max: 4 }, san: { cur: 0, max: 30 }, memo: '隠蔽の例: PL表示では見えません' });
+    st.currentIndex = firstInTurnIndex(st);
+    addLog(st, 'info', 'サンプル戦闘を読み込みました（壁・マスク・予告範囲・毒2R・隠蔽の例入り）');
+    return st;
+  }
+
+  /**
+   * キーボードショートカットの判定 (純粋関数)。
+   * ev: {key, ctrlKey, metaKey, altKey, shiftKey, repeat}
+   * ctx: {isPL, isTyping, hasSelection, attackMode}
+   * 戻り値: 'next'|'attack'|'cancel'|'undo'|'redo'|'move:dx,dy'|null
+   * 入力欄フォーカス中・PL表示では操作系を返さない (Escの中止のみ可)。
+   */
+  function shortcutAction(ev, ctx) {
+    if (!ev || !ctx) return null;
+    var key = typeof ev.key === 'string' ? ev.key : '';
+    if (key === 'Escape') return (ctx.attackMode || ctx.hasSelection) ? 'cancel' : null;
+    if (ctx.isPL || ctx.isTyping || ev.altKey) return null;
+    var lower = key.toLowerCase();
+    if (ev.ctrlKey || ev.metaKey) {
+      if (lower === 'z' && !ev.shiftKey) return 'undo';
+      if ((lower === 'z' && ev.shiftKey) || lower === 'y') return 'redo';
+      return null;
+    }
+    if (ev.repeat && (key === ' ' || key === 'Enter')) return null;
+    if (key === ' ' || key === 'Enter') return 'next';
+    if (lower === 'a') return ctx.hasSelection ? 'attack' : null;
+    var arrows = { ArrowUp: 'move:0,-1', ArrowDown: 'move:0,1', ArrowLeft: 'move:-1,0', ArrowRight: 'move:1,0' };
+    if (arrows[key]) return ctx.hasSelection ? arrows[key] : null;
+    return null;
+  }
+
+  /** HP/MP/SANのクイック増減。変化したら {old, value}、しなければ null。 */
+  function adjustStat(piece, key, delta) {
+    if (!piece || ['hp', 'mp', 'san'].indexOf(key) < 0) return null;
+    var old = piece[key].cur;
+    var v = toInt(old + toInt(delta, 0, -9999, 9999), old, LIMITS.minStat, LIMITS.maxStat);
+    if (v === old) return null;
+    piece[key].cur = v;
+    return { old: old, value: v };
+  }
+
+
   return {
     STATE_VERSION: STATE_VERSION,
     FACTIONS: FACTIONS,
@@ -1183,6 +1238,9 @@
     delayTurn: delayTurn,
     rollSkillCheck: rollSkillCheck,
     mergeImportedPiece: mergeImportedPiece,
+    createSampleState: createSampleState,
+    shortcutAction: shortcutAction,
+    adjustStat: adjustStat,
     History: History
   };
 });

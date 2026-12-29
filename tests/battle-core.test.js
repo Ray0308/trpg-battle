@@ -882,3 +882,49 @@ test('いあキャラ上書き: 位置を維持して数値を更新する。ロ
   assert.deepEqual([p.x, p.y, p.dex, p.hp.cur], [2, 2, 77, 9]);
   assert.equal(C.LIMITS.maxLog, 5000);
 });
+
+test('サンプル戦闘: 探索者・敵・壁・マスク・状態・隠蔽が入り正規化を通る', () => {
+  const s = C.createSampleState();
+  assert.equal(s.pieces.length, 6);
+  assert.equal(s.pieces.filter((p) => p.faction === 'PC').length, 2);
+  assert.equal(s.pieces.filter((p) => p.faction === '敵').length, 3);
+  assert.ok(s.walls.length > 0 && s.masks.length > 0 && s.warnings.length > 0);
+  assert.ok(s.pieces.some((p) => p.hidden));
+  assert.ok(s.pieces.some((p) => (p.statuses || []).some((st) => st.name === '毒' && st.rounds === 2)));
+  assert.ok(s.pieces.some((p) => p.size === 2));
+  const round = C.normalizeState(JSON.parse(JSON.stringify(s)));
+  assert.equal(round.pieces.length, 6);
+  assert.ok(C.currentActor(s));
+});
+
+test('ショートカット: 通常キーと誤発火防止・PL不可', () => {
+  const kp = { isPL: false, isTyping: false, hasSelection: true, attackMode: false };
+  assert.equal(C.shortcutAction({ key: ' ' }, kp), 'next');
+  assert.equal(C.shortcutAction({ key: 'Enter' }, kp), 'next');
+  assert.equal(C.shortcutAction({ key: 'a' }, kp), 'attack');
+  assert.equal(C.shortcutAction({ key: 'ArrowRight' }, kp), 'move:1,0');
+  assert.equal(C.shortcutAction({ key: 'Escape' }, kp), 'cancel');
+  assert.equal(C.shortcutAction({ key: 'z', ctrlKey: true }, kp), 'undo');
+  assert.equal(C.shortcutAction({ key: 'Z', ctrlKey: true, shiftKey: true }, kp), 'redo');
+  // 入力中・PL・選択なし・長押しリピートでは発火しない
+  assert.equal(C.shortcutAction({ key: ' ' }, { ...kp, isTyping: true }), null);
+  assert.equal(C.shortcutAction({ key: 'a' }, { ...kp, isTyping: true }), null);
+  assert.equal(C.shortcutAction({ key: 'z', ctrlKey: true }, { ...kp, isTyping: true }), null);
+  assert.equal(C.shortcutAction({ key: ' ' }, { ...kp, isPL: true }), null);
+  assert.equal(C.shortcutAction({ key: 'a' }, { ...kp, isPL: true }), null);
+  assert.equal(C.shortcutAction({ key: 'ArrowUp' }, { ...kp, isPL: true }), null);
+  assert.equal(C.shortcutAction({ key: 'a' }, { ...kp, hasSelection: false }), null);
+  assert.equal(C.shortcutAction({ key: ' ', repeat: true }, kp), null);
+  // PLでもEscの中止だけは可
+  assert.equal(C.shortcutAction({ key: 'Escape' }, { isPL: true, isTyping: false, hasSelection: true, attackMode: true }), 'cancel');
+});
+
+test('adjustStat: クイック増減と上限下限', () => {
+  const s = stateWith([{ name: 'A', hp: { cur: 10, max: 12 } }]);
+  const p = s.pieces[0];
+  assert.deepEqual(C.adjustStat(p, 'hp', -5), { old: 10, value: 5 });
+  assert.deepEqual(C.adjustStat(p, 'hp', 5), { old: 5, value: 10 });
+  assert.equal(C.adjustStat(p, 'hp', 0), null);
+  assert.equal(C.adjustStat(p, 'dex', -1), null);
+  assert.equal(p.hp.cur, 10);
+});

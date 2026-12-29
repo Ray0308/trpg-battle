@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-7';
+  var APP_VERSION = '20261230-8';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -275,6 +275,7 @@
     ui.attackFromId = p.id;
     renderBoard();
     renderEditor();
+    renderQuickBar();
     showStatus('⚔ ' + p.name + ' の攻撃: 対象の駒をタップしてください（Esc・空きマスで中止）');
   }
 
@@ -283,6 +284,7 @@
     ui.attackFromId = null;
     renderBoard();
     renderEditor();
+    renderQuickBar();
     if (!silent) showStatus('攻撃の対象選択をやめました');
   }
 
@@ -526,6 +528,7 @@
     renderBoard();
     renderOrder();
     renderEditor();
+    renderQuickBar();
     renderLog();
   }
 
@@ -816,6 +819,34 @@
     else input.value = value;
   }
 
+
+  /** 盤面下の操作バー: 選択駒の定番操作を編集欄までスクロールせずに行えるようにする。PL表示では出さない。 */
+  function renderQuickBar() {
+    var bar = byId('quick-bar');
+    if (!bar) return;
+    var p = selectedPiece();
+    if (isPL() || !p || isHiddenFromPL(p)) { bar.hidden = true; return; }
+    bar.hidden = false;
+    byId('qb-name').textContent = p.name;
+    byId('qb-stats').textContent = 'HP ' + p.hp.cur + '/' + p.hp.max +
+      '　MP ' + p.mp.cur + '/' + p.mp.max + '　SAN ' + p.san.cur + '/' + p.san.max +
+      (p.statuses && p.statuses.length ? '　' + p.statuses.map(function (st) { return C.statusIcon(st.name) + st.name; }).join(' ') : '');
+    var atk = byId('qb-attack');
+    if (atk) atk.textContent = ui.attackFromId === p.id ? '⚔ 対象を選んでください' : '⚔ 攻撃';
+    var act = byId('qb-active');
+    if (act) act.disabled = !!p.excluded;
+  }
+
+  function loadSample() {
+    if (isPL()) return;
+    if (state.pieces.length &&
+        !window.confirm('現在の盤面をサンプル戦闘で上書きしますか？（元に戻すで今の盤面に戻せます）')) return;
+    replaceState(C.createSampleState(), 'サンプル戦闘を読み込み');
+    var first = C.currentActor(state);
+    if (first) selectPiece(first.id);
+    showStatus('サンプル戦闘を読み込みました。駒をクリックして移動、Aキーで攻撃、Spaceで次の行動者へ');
+  }
+
   function renderEditor() {
     var p = selectedPiece();
     if (isPL() || (p && isHiddenFromPL(p))) p = null;
@@ -918,6 +949,7 @@
     renderBoard();
     renderOrder();
     renderEditor();
+    renderQuickBar();
     if (!ui.selectedId) return;
     // 選択連動: 相手側が見える位置まで寄せる (盤面選択→行動順、行動順選択→盤面)
     var target = fromOrder
@@ -2078,6 +2110,32 @@
         return true;
       });
     });
+    on('btn-sample', 'click', loadSample);
+    var quickBar = byId('quick-bar');
+    if (quickBar) quickBar.addEventListener('click', function (e) {
+      if (isPL()) return;
+      var statBtn = e.target.closest('button[data-qb-stat]');
+      if (statBtn) {
+        var key = statBtn.dataset.qbStat;
+        var delta = parseInt(statBtn.dataset.qbDelta, 10);
+        editSelected(function (p) {
+          var r = C.adjustStat(p, key, delta);
+          if (!r) return false;
+          C.addLog(state, 'stat', '数値変更: ' + p.name + ' ' + STAT_LABEL[key] + ' ' + r.old + ' → ' + r.value);
+          return true;
+        }, 'stat:' + ui.selectedId + ':' + key);
+        return;
+      }
+      if (e.target.closest('#qb-attack')) startAttack();
+      else if (e.target.closest('#qb-active')) setSelectedActive();
+      else if (e.target.closest('#qb-close')) selectPiece(null);
+      else if (e.target.closest('#qb-status')) {
+        var panel = byId('editor-panel');
+        if (panel) { panel.open = true; panel.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+        var nameInput = byId('ed-status-name');
+        if (nameInput) nameInput.focus();
+      }
+    });
     // ピンチズーム: 2本指で盤面を拡大縮小 (駒ドラッグ中は開始しない)
     var wrap = byId('board-wrap');
     var pointers = {};
@@ -2109,15 +2167,30 @@
     });
 
     document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && ui.attackFromId) { cancelAttack(); return; }
-      if (!(e.ctrlKey || e.metaKey) || isTypingTarget(e.target)) return;
-      var key = (e.key || '').toLowerCase();
-      if (key === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        undo();
-      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
-        e.preventDefault();
-        redo();
+      var action = C.shortcutAction(e, {
+        isPL: isPL(),
+        isTyping: isTypingTarget(e.target),
+        hasSelection: !!selectedPiece(),
+        attackMode: !!ui.attackFromId
+      });
+      if (!action) return;
+      if (action === 'cancel') {
+        if (ui.attackFromId) cancelAttack();
+        else selectPiece(null);
+        return;
+      }
+      e.preventDefault();
+      if (action === 'next') nextTurn();
+      else if (action === 'attack') startAttack();
+      else if (action === 'undo') undo();
+      else if (action === 'redo') redo();
+      else if (action.indexOf('move:') === 0) {
+        var p = selectedPiece();
+        if (!p) return;
+        var d = action.slice(5).split(',');
+        var to = { x: p.x + parseInt(d[0], 10), y: p.y + parseInt(d[1], 10) };
+        if (C.canMoveTo(state, p, to, settings.moveRadius, settings.freeMove)) commitMove(p.id, to.x, to.y);
+        else showStatus('そこへは移動できません（壁・盤面外・移動範囲外）', true);
       }
     });
     window.addEventListener('beforeunload', saveLocal);
