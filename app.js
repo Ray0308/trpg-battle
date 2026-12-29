@@ -7,9 +7,15 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-2';
+  var APP_VERSION = '20261230-3';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
+  var BACKUP_KEY = 'trpg-battle-backups-v1';
+  var HISTORY_KEY = 'trpg-battle-history-v1';
+  var BACKUP_LIMIT = 5;
+  var BACKUP_INTERVAL_MS = 60000;
+  var BACKUP_MAX_BYTES = 2000000;
+  var HISTORY_PERSIST_MAX_BYTES = 1500000;
   var PIECE_IMAGE_SIZE = 160;
   var BG_IMAGE_SIZE = 1600;
 
@@ -31,10 +37,14 @@
     '</svg>';
 
   var state = C.createDefaultState();
-  var history = new C.History(30);
-  var settings = { viewMode: 'KP', moveRadius: 5 };
+  var history = new C.History(100);
+  var settings = { viewMode: 'KP', moveRadius: 5, freeMove: false };
   var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [] };
   var saveTimer = null;
+  var saveFailed = false;
+  var lastBackupAt = 0;
+  var lastCommitKey = null;
+  var lastCommitAt = 0;
   var statusTimer = null;
   var recentTimer = null;
 
@@ -86,12 +96,26 @@
 
   // ---------- 状態変更・保存 ----------
 
-  /** 取り消し可能な操作を実行する。mutate が false を返した場合は何も記録しない。 */
-  function commit(mutate) {
+  /**
+   * 取り消し可能な操作を実行する。mutate が false を返した場合は何も記録しない。
+   * PL表示は閲覧専用のため、状態変更は一切受け付けない。
+   * opts.coalesceKey が直前と同じで1.5秒以内なら履歴を増やさない (HP連打などを1枠にまとめる)。
+   */
+  function commit(mutate, opts) {
+    if (isPL()) return false;
     var snapshot = JSON.stringify(state);
     var result = mutate();
     if (result === false) return false;
-    history.push(snapshot);
+    var key = opts && opts.coalesceKey;
+    var now = Date.now();
+    if (key && key === lastCommitKey && now - lastCommitAt < 1500 && history.canUndo()) {
+      history.future = [];
+    } else {
+      history.push(snapshot);
+    }
+    lastCommitKey = key || null;
+    lastCommitAt = now;
+    persistHistory();
     afterChange();
     return result;
   }
@@ -104,7 +128,8 @@
   }
 
   function undo() {
-    var snap = history.pop();
+    if (isPL()) return;
+    var snap = history.undo(JSON.stringify(state));
     if (!snap) {
       showStatus('取り消せる操作がありません');
       return;
@@ -112,8 +137,62 @@
     state = C.normalizeState(JSON.parse(snap));
     C.addLog(state, 'undo', '直前の操作を取り消しました');
     clearImportResult();
+    lastCommitKey = null;
+    persistHistory();
     afterChange();
     showStatus('直前の操作を取り消しました');
+  }
+
+  function redo() {
+    if (isPL()) return;
+    var snap = history.redo(JSON.stringify(state));
+    if (!snap) {
+      showStatus('やり直せる操作がありません');
+      return;
+    }
+    state = C.normalizeState(JSON.parse(snap));
+    C.addLog(state, 'undo', '取り消した操作をやり直しました');
+    clearImportResult();
+    lastCommitKey = null;
+    persistHistory();
+    afterChange();
+    showStatus('取り消した操作をやり直しました');
+  }
+
+  /** 再読み込み後もUndo/Redoできるよう履歴を保存する。大きすぎる場合は古い分から落とす。 */
+  function persistHistory() {
+    try {
+      var stack = history.stack.slice(-20);
+      var future = history.future.slice(-20);
+      var json = JSON.stringify({ stack: stack, future: future });
+      while (json.length > HISTORY_PERSIST_MAX_BYTES && (stack.length > 1 || future.length > 1)) {
+        if (stack.length >= future.length && stack.length > 1) stack.shift();
+        else if (future.length > 1) future.shift();
+        else break;
+        json = JSON.stringify({ stack: stack, future: future });
+      }
+      if (json.length > HISTORY_PERSIST_MAX_BYTES) {
+        localStorage.removeItem(HISTORY_KEY);
+        return;
+      }
+      localStorage.setItem(HISTORY_KEY, json);
+    } catch (e) { /* 履歴保存の失敗は致命的でないため無視 */ }
+  }
+
+  function loadHistory() {
+    try {
+      var raw = localStorage.getItem(HISTORY_KEY);
+      if (!raw) return;
+      var parsed = JSON.parse(raw);
+      var ok = function (list) {
+        return (Array.isArray(list) ? list : []).filter(function (x) {
+          if (typeof x !== 'string') return false;
+          try { C.normalizeState(JSON.parse(x)); return true; } catch (e) { return false; }
+        }).slice(-100);
+      };
+      history.stack = ok(parsed.stack);
+      history.future = ok(parsed.future);
+    } catch (e) { /* 壊れた履歴は無視 */ }
   }
 
   function scheduleSave() {
@@ -121,11 +200,46 @@
     saveTimer = setTimeout(saveLocal, 300);
   }
 
-  function saveLocal() {
+  function readBackups() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      var parsed = JSON.parse(localStorage.getItem(BACKUP_KEY) || '[]');
+      return Array.isArray(parsed) ? parsed.filter(function (e) {
+        return e && typeof e.json === 'string' && typeof e.t === 'number';
+      }) : [];
     } catch (e) {
-      showStatus('自動保存に失敗しました（画像が大きすぎる可能性があります）。JSON保存を利用してください。', true);
+      return [];
+    }
+  }
+
+  /** 世代バックアップを回す (最大5世代・1分に1回まで・大きすぎる状態は対象外)。 */
+  function rotateBackup(json) {
+    if (json.length > BACKUP_MAX_BYTES) return;
+    var now = Date.now();
+    var list = readBackups();
+    if (list.length && now - lastBackupAt < BACKUP_INTERVAL_MS &&
+        list[list.length - 1].json !== json) return;
+    var next = C.pushBackup(list, { t: now, json: json }, BACKUP_LIMIT);
+    if (next.length === list.length && next[next.length - 1] === list[list.length - 1]) return;
+    try {
+      localStorage.setItem(BACKUP_KEY, JSON.stringify(next));
+      lastBackupAt = now;
+      renderBackupOptions();
+    } catch (e) { /* バックアップ保存の失敗は本体保存を妨げない */ }
+  }
+
+  function saveLocal() {
+    var json = JSON.stringify(state);
+    try {
+      localStorage.setItem(STORAGE_KEY, json);
+      if (saveFailed) {
+        saveFailed = false;
+        showStatus('自動保存が復旧しました');
+      }
+      rotateBackup(json);
+    } catch (e) {
+      saveFailed = true;
+      showStatus('⚠ 自動保存に失敗しています（画像が大きすぎる可能性があります）。' +
+        'このままでは再読み込みで巻き戻ります。「保存」でJSONを書き出してください。', true, true);
     }
   }
 
@@ -143,6 +257,7 @@
         settings.viewMode = parsed.viewMode === 'PL' ? 'PL' : 'KP';
         // 旧版の設定に残る連携用項目は読み捨てて無視する (次回保存時に消える)
         settings.moveRadius = C.toInt(parsed.moveRadius, 5, 1, 30);
+        settings.freeMove = parsed.freeMove === true;
       }
     } catch (e) { /* 壊れた設定は既定値で続行 */ }
     try {
@@ -152,7 +267,16 @@
         return true;
       }
     } catch (e) {
-      showStatus('自動保存データを読み込めなかったため、新しい戦闘で開始しました', true);
+      var backups = readBackups();
+      for (var i = backups.length - 1; i >= 0; i--) {
+        try {
+          state = C.normalizeState(JSON.parse(backups[i].json));
+          showStatus('自動保存データを読み込めなかったため、バックアップ（' +
+            new Date(backups[i].t).toLocaleString('ja-JP') + '）から復元しました', true, true);
+          return true;
+        } catch (e2) { /* 次の世代を試す */ }
+      }
+      showStatus('自動保存データを読み込めなかったため、新しい戦闘で開始しました', true, true);
     }
     return false;
   }
@@ -175,12 +299,14 @@
     var cur = C.currentActor(state);
     var next = C.nextActor(state);
     byId('round-num').textContent = String(state.round);
-    byId('current-name').textContent = pieceName(cur);
-    byId('next-name').textContent = pieceName(next);
+    byId('current-name').textContent = isPL() ? C.plVisibleName(state, cur) : pieceName(cur);
+    byId('next-name').textContent = isPL() ? C.plVisibleName(state, next) : pieceName(next);
     byId('btn-next').disabled = C.countInTurn(state) === 0;
     byId('btn-undo').disabled = !history.canUndo();
+    var redoBtn = byId('btn-redo');
+    if (redoBtn) redoBtn.disabled = !history.canRedo();
     var undoFloat = byId('btn-undo-float');
-    if (undoFloat) undoFloat.hidden = !history.canUndo();
+    if (undoFloat) undoFloat.hidden = !history.canUndo() || isPL();
     document.body.classList.toggle('mode-pl', isPL());
     document.body.classList.toggle('mode-kp', !isPL());
     byId('btn-view-toggle').textContent = isPL() ? 'PL表示中' : 'KP表示中';
@@ -229,9 +355,9 @@
     layer.replaceChildren(frag);
   }
 
-  /** PL 表示で盤面に出さない駒 (除外中・マスク下)。射程も出すと位置が漏れる。 */
+  /** PL 表示で盤面に出さない駒 (隠蔽・除外中・マスク下)。射程も出すと位置が漏れる。 */
   function isHiddenFromPL(p) {
-    return isPL() && (p.excluded || C.hasCell(state.masks, p.x, p.y));
+    return isPL() && C.isSecretFromPL(state, p);
   }
 
   function renderRangeLayer() {
@@ -255,7 +381,7 @@
     if (!layer) return;
     var frag = document.createDocumentFragment();
     var p = selectedPiece();
-    if (activeTool() === 'move' && p && !isHiddenFromPL(p) && !ui.drag) {
+    if (!isPL() && activeTool() === 'move' && p && !isHiddenFromPL(p) && !ui.drag) {
       C.cellsInRange(p.x, p.y, settings.moveRadius, state.board.cols, state.board.rows, 'chebyshev')
         .forEach(function (c) {
           if (c.x === p.x && c.y === p.y) return;
@@ -345,7 +471,7 @@
       var p = C.getPiece(state, id);
       if (!p) return;
       if (p.excluded) excludedCount += 1;
-      if (p.excluded && isPL()) return;
+      if (isHiddenFromPL(p)) return;
       var classes = ['order-item', FACTION_CLASS[p.faction] || 'faction-other'];
       if (cur && cur.id === p.id) classes.push('current');
       if (p.acted) classes.push('acted');
@@ -363,7 +489,7 @@
         'HP ' + p.hp.cur + '/' + p.hp.max + '　MP ' + p.mp.cur + '/' + p.mp.max + '　SAN ' + p.san.cur + '/' + p.san.max));
       li.appendChild(main);
       li.appendChild(el('span', 'ord-dex', 'DEX ' + p.dex));
-      var moves = el('span', 'ord-move');
+      var moves = el('span', 'ord-move kp-only');
       var up = orderButton('up', '▲', p.name + 'を1つ上へ');
       up.disabled = i === 0;
       var down = orderButton('down', '▼', p.name + 'を1つ下へ');
@@ -396,6 +522,7 @@
 
   function renderEditor() {
     var p = selectedPiece();
+    if (isPL() || (p && isHiddenFromPL(p))) p = null;
     byId('editor').hidden = !p;
     byId('editor-empty').hidden = !!p;
     if (!p) return;
@@ -424,6 +551,11 @@
 
   function renderLog() {
     var list = byId('log-list');
+    if (isPL()) {
+      // PL表示ではログ本文をDOMにも残さない (敵HP増減・ダイス・削除履歴の漏洩防止)
+      list.replaceChildren();
+      return;
+    }
     var frag = document.createDocumentFragment();
     for (var i = state.log.length - 1; i >= 0; i--) {
       var e = state.log[i];
@@ -449,6 +581,8 @@
     renderBoardSettings();
     var mr = byId('move-radius');
     if (mr) mr.value = settings.moveRadius;
+    var mf = byId('move-free');
+    if (mf) mf.checked = settings.freeMove;
   }
 
   // ---------- 選択 ----------
@@ -485,6 +619,11 @@
     var pieceEl = e.target.closest ? e.target.closest('.piece') : null;
 
     if (tool === 'move') {
+      if (isPL()) {
+        // PL表示は閲覧専用: 選択だけ許可し、ドラッグ・タップ移動はしない
+        selectPiece(pieceEl ? pieceEl.dataset.id : null);
+        return;
+      }
       if (pieceEl) { startDrag(e, pieceEl); return; }
       // 選択中の駒があれば、移動範囲内のマスのタップでそのまま移動する
       var sel = selectedPiece();
@@ -535,7 +674,10 @@
     var stroke = ui.stroke;
     ui.stroke = null;
     if (stroke.count > 0) {
+      if (isPL()) { renderBoard(); return; }
       history.push(stroke.snapshot);
+      lastCommitKey = null;
+      persistHistory();
       C.addLog(state, 'mask', (stroke.on ? 'マスクを塗りました: ' : 'マスクを消しました: ') + stroke.count + 'マス');
       afterChange();
     }
@@ -602,6 +744,10 @@
     var ind = byId('drop-indicator');
     placeCell(ind, t.x, t.y);
     ind.hidden = false;
+    var origin = C.getPiece(state, d.id);
+    var outOfRange = origin && !settings.freeMove && !e.shiftKey &&
+      !C.isMoveWithinRadius(origin, t, settings.moveRadius);
+    ind.classList.toggle('out-range', !!outOfRange);
     var label = byId('drop-label');
     if (label) label.textContent = C.cellLabel(t.x, t.y);
     if ((t.x !== d.snapX || t.y !== d.snapY)) {
@@ -624,6 +770,13 @@
       return;
     }
     var t = dragTargetCell(d, e);
+    var origin = C.getPiece(state, d.id);
+    if (origin && !settings.freeMove && !e.shiftKey &&
+        !C.isMoveWithinRadius(origin, t, settings.moveRadius)) {
+      renderBoard();
+      showStatus('移動範囲（' + settings.moveRadius + 'マス）の外です。遠くへ置く場合はShiftを押しながら離すか、「移動制限なし」を入れてください', true);
+      return;
+    }
     if (commitMove(d.id, t.x, t.y) === false) renderBoard();
   }
 
@@ -667,6 +820,7 @@
   }
 
   function newRound() {
+    if (!window.confirm('ラウンドを更新しますか？（全員の行動済みが解除されます。元に戻すで復元できます）')) return;
     commit(function () {
       var r = C.startNewRound(state);
       C.addLog(state, 'round', 'ラウンド更新: ラウンド' + r + '開始（先頭: ' + pieceName(C.currentActor(state)) + '）');
@@ -682,6 +836,7 @@
       selectPiece(id, true);
       return;
     }
+    if (isPL()) { selectPiece(id, true); return; }
     var act = btn.dataset.act;
     if (act === 'delete') {
       deletePiece(id);
@@ -851,14 +1006,14 @@
     showStatus('いあキャラから' + added.length + '件の駒を取り込みました（元に戻すで取り消せます）');
   }
 
-  function editSelected(mutate) {
+  function editSelected(mutate, coalesceKey) {
     var id = ui.selectedId;
     if (!id) return;
     commit(function () {
       var p = C.getPiece(state, id);
       if (!p) return false;
       return mutate(p);
-    });
+    }, coalesceKey ? { coalesceKey: coalesceKey } : null);
   }
 
   function onEditorChange(e) {
@@ -945,7 +1100,7 @@
       p[key].cur = v;
       C.addLog(state, 'stat', '数値変更: ' + p.name + ' ' + STAT_LABEL[key] + ' ' + old + ' → ' + v);
       return true;
-    });
+    }, 'stat:' + ui.selectedId + ':' + key);
   }
 
   function deleteSelected() {
@@ -1068,6 +1223,7 @@
   }
 
   function fillMasks() {
+    if (!window.confirm('盤面全体をマスクしますか？（元に戻すで復元できます）')) return;
     commit(function () {
       var before = state.masks.length;
       state.masks = [];
@@ -1080,6 +1236,8 @@
   }
 
   function clearList(key, text) {
+    if (!state[key].length) return;
+    if (!window.confirm(text + 'しますか？（元に戻すで復元できます）')) return;
     commit(function () {
       if (!state[key].length) return false;
       state[key] = [];
@@ -1105,6 +1263,7 @@
   // ---------- ダイス ----------
 
   function roll(expr) {
+    if (isPL()) return;
     var box = byId('dice-result');
     var result;
     try {
@@ -1145,6 +1304,48 @@
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
   }
 
+  function renderBackupOptions() {
+    var sel = byId('backup-select');
+    if (!sel) return;
+    var list = readBackups();
+    var frag = document.createDocumentFragment();
+    if (!list.length) {
+      var none = el('option', '', '（バックアップなし）');
+      none.value = '';
+      frag.appendChild(none);
+    }
+    for (var i = list.length - 1; i >= 0; i--) {
+      var opt = el('option', '', new Date(list[i].t).toLocaleString('ja-JP') + ' の状態');
+      opt.value = String(i);
+      frag.appendChild(opt);
+    }
+    sel.replaceChildren(frag);
+    var btn = byId('btn-backup-restore');
+    if (btn) btn.disabled = !list.length;
+  }
+
+  function restoreBackup() {
+    if (isPL()) return;
+    var sel = byId('backup-select');
+    var list = readBackups();
+    var idx = sel ? parseInt(sel.value, 10) : -1;
+    if (!list[idx]) {
+      showStatus('復元できるバックアップがありません', true);
+      return;
+    }
+    var loaded;
+    try {
+      loaded = C.normalizeState(JSON.parse(list[idx].json));
+    } catch (e) {
+      showStatus('バックアップを読み込めませんでした', true);
+      return;
+    }
+    var label = new Date(list[idx].t).toLocaleString('ja-JP');
+    if (!window.confirm('現在の盤面をバックアップ（' + label + '）の状態に戻しますか？（元に戻すで復元前に戻せます）')) return;
+    replaceState(loaded, 'バックアップから復元: ' + label);
+    showStatus('バックアップ（' + label + '）から復元しました');
+  }
+
   function exportJson() {
     var data = { format: 'trpg-battle', version: C.STATE_VERSION, exportedAt: new Date().toISOString(), state: state };
     download('trpg-battle-' + timestamp() + '.json', JSON.stringify(data, null, 2), 'application/json');
@@ -1174,6 +1375,8 @@
         showStatus('JSONを読み込めませんでした: ' + err.message, true);
         return;
       }
+      if (state.pieces.length &&
+          !window.confirm('現在の盤面を「' + file.name + '」で上書きしますか？（元に戻すで読込前に戻せます）')) return;
       replaceState(loaded, 'JSON読み込み: ' + file.name);
       showStatus('「' + file.name + '」を読み込みました（元に戻すで読込前に戻せます）');
     };
@@ -1205,6 +1408,13 @@
   function bind() {
     byId('btn-next').addEventListener('click', nextTurn);
     byId('btn-undo').addEventListener('click', undo);
+    on('btn-redo', 'click', redo);
+    on('btn-backup-restore', 'click', restoreBackup);
+    on('move-free', 'change', function (e) {
+      settings.freeMove = !!e.target.checked;
+      saveSettings();
+      showStatus(settings.freeMove ? '移動制限なし: ドラッグで範囲外にも置けます' : '移動制限あり: ドラッグも移動範囲内までです');
+    });
     on('btn-undo-float', 'click', undo);
     on('move-radius', 'change', function (e) {
       settings.moveRadius = C.toInt(e.target.value, 5, 1, 30);
@@ -1218,8 +1428,11 @@
     byId('btn-view-toggle').addEventListener('click', function () {
       settings.viewMode = isPL() ? 'KP' : 'PL';
       saveSettings();
+      var sel = selectedPiece();
+      if (isPL() && sel && isHiddenFromPL(sel)) ui.selectedId = null;
       renderAll();
-      showStatus(isPL() ? 'PL表示: マスク部分は完全に隠れます' : 'KP表示: マスクは半透明で表示されます');
+      showStatus(isPL() ? 'PL表示: 閲覧専用です。隠蔽・マスク下・除外中の駒とログは表示されません'
+        : 'KP表示: マスクは半透明で表示されます');
     });
 
     var board = byId('board');
@@ -1237,6 +1450,8 @@
     byId('btn-warn-clear').addEventListener('click', function () { clearList('warnings', '予告範囲を全消去'); });
 
     byId('btn-sort-dex').addEventListener('click', function () {
+      if (state.order.length > 1 &&
+          !window.confirm('行動順をDEX順に並べ替えますか？（手動の並びは失われます。元に戻すで復元できます）')) return;
       commit(function () {
         var before = state.order.join('|') + '#' + state.currentIndex;
         C.sortOrderByDex(state);
@@ -1291,9 +1506,14 @@
     byId('btn-reset-all').addEventListener('click', resetAll);
 
     document.addEventListener('keydown', function (e) {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && !isTypingTarget(e.target)) {
+      if (!(e.ctrlKey || e.metaKey) || isTypingTarget(e.target)) return;
+      var key = (e.key || '').toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
         e.preventDefault();
         undo();
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        e.preventDefault();
+        redo();
       }
     });
     window.addEventListener('beforeunload', saveLocal);
@@ -1301,8 +1521,10 @@
 
   function init() {
     var restored = loadLocal();
+    loadHistory();
     bind();
     renderSettingsForm();
+    renderBackupOptions();
     renderAll();
     if (checkVersion() && restored) showStatus('前回の戦闘を自動保存から再開しました');
     document.body.dataset.ready = 'true';

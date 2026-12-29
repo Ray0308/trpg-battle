@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-2">
+  <meta name="app-version" content="20261230-3">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-2">
+  <link rel="stylesheet" href="style.css?v=20261230-3">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -16,10 +16,11 @@
       <span class="pill pill-next">次: <strong id="next-name">―</strong></span>
     </div>
     <div class="topbar-actions">
-      <button type="button" class="btn btn-primary" id="btn-next" title="現在の行動者を行動済みにして次へ">次の行動者へ ▶</button>
-      <button type="button" class="btn btn-undo" id="btn-undo" title="直前の操作を取り消す (Ctrl+Z)">↶ 元に戻す</button>
-      <button type="button" class="btn" id="btn-save-json" title="戦闘データをJSONファイルに書き出す">保存</button>
-      <button type="button" class="btn" id="btn-load-json" title="JSONファイルから戦闘データを読み込む">読込</button>
+      <button type="button" class="btn btn-primary kp-only" id="btn-next" title="現在の行動者を行動済みにして次へ">次の行動者へ ▶</button>
+      <button type="button" class="btn btn-undo kp-only" id="btn-undo" title="直前の操作を取り消す (Ctrl+Z)">↶ 元に戻す</button>
+      <button type="button" class="btn btn-undo kp-only" id="btn-redo" title="取り消した操作をやり直す (Ctrl+Shift+Z)">↷ やり直す</button>
+      <button type="button" class="btn kp-only" id="btn-save-json" title="戦闘データをJSONファイルに書き出す">保存</button>
+      <button type="button" class="btn kp-only" id="btn-load-json" title="JSONファイルから戦闘データを読み込む">読込</button>
       <input type="file" id="file-json" accept="application/json,.json" hidden>
       <button type="button" class="btn btn-mode" id="btn-view-toggle" title="KP表示とPL表示を切り替える">KP表示中</button>
     </div>
@@ -42,6 +43,7 @@
         </div>
         <div class="tool-group">
           <label class="inline">移動範囲 <input type="number" id="move-radius" min="1" max="30" value="5" class="num-sm"> マス</label>
+          <label class="inline" title="入れるとドラッグで移動範囲の外にも駒を置けます"><input type="checkbox" id="move-free"> 移動制限なし</label>
           <label class="inline"><input type="checkbox" id="range-show"> 射程表示</label>
           <label class="inline">半径 <input type="number" id="range-radius" min="0" max="60" value="3" class="num-sm"> マス</label>
           <select id="range-metric" aria-label="射程の数え方">
@@ -63,15 +65,15 @@
           <div class="drop-indicator" id="drop-indicator" hidden><span id="drop-label"></span></div>
         </div>
       </div>
-      <button type="button" class="btn btn-undo-float" id="btn-undo-float" title="直前の操作を取り消す" hidden>↶ 元に戻す</button>
-      <p class="hint kp-only" id="board-hint">駒をタップで選択すると移動範囲（青緑）が光ります。そのまま行き先マスをタップ、または駒をドラッグして離すと移動します。マスク・予告範囲はモードを切り替えてマスをクリック（ドラッグで連続塗り）。</p>
+      <button type="button" class="btn btn-undo-float kp-only" id="btn-undo-float" title="直前の操作を取り消す" hidden>↶ 元に戻す</button>
+      <p class="hint kp-only" id="board-hint">駒をタップで選択すると移動範囲（青緑）が光ります。そのまま行き先マスをタップ、または駒をドラッグして離すと移動します（ドラッグも移動範囲内まで。範囲外へ置く場合はShiftを押しながら離すか「移動制限なし」を入れてください）。マスク・予告範囲はモードを切り替えてマスをクリック（ドラッグで連続塗り）。</p>
     </section>
 
     <aside class="sidebar">
       <details class="panel" open>
         <summary>行動順</summary>
         <div class="panel-body">
-          <div class="row-actions">
+          <div class="row-actions kp-only">
             <button type="button" class="btn btn-sm" id="btn-sort-dex">DEX順に並べ替え</button>
             <button type="button" class="btn btn-sm" id="btn-new-round">ラウンド更新</button>
           </div>
@@ -111,7 +113,7 @@
         </div>
       </details>
 
-      <details class="panel" open id="editor-panel">
+      <details class="panel kp-only" open id="editor-panel">
         <summary>駒の編集</summary>
         <div class="panel-body">
           <p class="empty-note" id="editor-empty">盤面または行動順で駒を選択してください。</p>
@@ -176,7 +178,7 @@
         </div>
       </details>
 
-      <details class="panel" open>
+      <details class="panel kp-only" open>
         <summary>ダイス</summary>
         <div class="panel-body">
           <div class="dice-row">
@@ -199,7 +201,7 @@
         </div>
       </details>
 
-      <details class="panel" open>
+      <details class="panel kp-only" open>
         <summary>ログ</summary>
         <div class="panel-body">
           <div class="row-actions">
@@ -228,6 +230,14 @@
             <button type="button" class="btn btn-sm" id="btn-bg-clear">背景を外す</button>
           </div>
           <hr>
+          <label class="block">自動バックアップから復元（直近5世代）
+            <select id="backup-select" aria-label="バックアップ世代"></select>
+          </label>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm" id="btn-backup-restore">この状態に戻す</button>
+          </div>
+          <p class="note">自動保存のたびに最大5世代まで控えを残します（1分に1世代まで）。ブラウザのデータ消去には効かないため、大事な場面では「保存」でJSONも書き出してください。</p>
+          <hr>
           <div class="row-actions">
             <button type="button" class="btn btn-sm btn-danger" id="btn-reset-all">新しい戦闘を始める（全消去）</button>
           </div>
@@ -237,7 +247,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-2"></script>
-  <script src="app.js?v=20261230-2"></script>
+  <script src="battle-core.js?v=20261230-3"></script>
+  <script src="app.js?v=20261230-3"></script>
 </body>
 </html>

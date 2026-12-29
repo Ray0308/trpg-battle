@@ -677,3 +677,56 @@ test('History: 上限付きで直前の状態を取り出せる', () => {
   assert.equal(h.pop(), '2');
   assert.equal(h.pop(), null);
 });
+
+test('isSecretFromPL / plVisibleName: 隠蔽・除外・マスク下はPLに名前も出さない', () => {
+  const s = C.createDefaultState();
+  const a = C.addPiece(s, { name: '探索者A', faction: 'PC', dex: 60 });
+  const b = C.addPiece(s, { name: '待ち伏せ敵', faction: '敵', dex: 50 });
+  assert.equal(C.isSecretFromPL(s, a), false);
+  assert.equal(C.plVisibleName(s, a), '探索者A');
+  b.hidden = true;
+  assert.equal(C.isSecretFromPL(s, b), true);
+  assert.equal(C.plVisibleName(s, b), '？？？');
+  b.hidden = false;
+  b.excluded = true;
+  assert.equal(C.isSecretFromPL(s, b), true);
+  b.excluded = false;
+  C.setCellFlag(s.masks, b.x, b.y, true);
+  assert.equal(C.isSecretFromPL(s, b), true);
+  assert.equal(C.plVisibleName(s, null), '―');
+});
+
+test('isMoveWithinRadius: 斜め1マス扱いで範囲内外を判定する', () => {
+  assert.equal(C.isMoveWithinRadius({ x: 2, y: 2 }, { x: 7, y: 7 }, 5), true);
+  assert.equal(C.isMoveWithinRadius({ x: 2, y: 2 }, { x: 8, y: 2 }, 5), false);
+  assert.equal(C.isMoveWithinRadius({ x: 2, y: 2 }, { x: 2, y: 2 }, 5), true);
+});
+
+test('History: undo/redo と新規操作での redo 破棄', () => {
+  const h = new C.History(3);
+  h.push('s0');
+  h.push('s1');
+  assert.equal(h.canRedo(), false);
+  assert.equal(h.undo('s2'), 's1');
+  assert.equal(h.canRedo(), true);
+  assert.equal(h.redo('s1'), 's2');
+  assert.equal(h.undo('s2'), 's1');
+  h.push('sx'); // 新規操作でやり直し先は消える
+  assert.equal(h.canRedo(), false);
+  assert.equal(h.redo('sx'), null);
+  assert.equal(h.undo('sy'), 'sx');
+  assert.equal(h.undo('sx'), 's0');
+  assert.equal(h.undo('s0'), null);
+});
+
+test('pushBackup: 世代ローテーションと同一内容の重複防止', () => {
+  let list = [];
+  for (let i = 1; i <= 7; i++) list = C.pushBackup(list, { t: i, json: 'state' + i }, 5);
+  assert.equal(list.length, 5);
+  assert.deepEqual(list.map((e) => e.json), ['state3', 'state4', 'state5', 'state6', 'state7']);
+  const same = C.pushBackup(list, { t: 99, json: 'state7' }, 5);
+  assert.equal(same.length, 5);
+  assert.equal(same[same.length - 1].t, 7);
+  // 壊れた要素は落とす
+  assert.equal(C.pushBackup([{ t: 'x' }, null], { t: 1, json: 'a' }, 5).length, 1);
+});

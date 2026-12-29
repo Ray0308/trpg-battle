@@ -772,24 +772,76 @@
     if (state.log.length > LIMITS.maxLog) state.log.splice(0, state.log.length - LIMITS.maxLog);
   }
 
-  /** 直前操作の取り消し用スナップショット履歴 (JSON 文字列で保持)。 */
+  /** 直前操作の取り消し／やり直し用スナップショット履歴 (JSON 文字列で保持)。 */
   function History(limit) {
     this.limit = limit || 30;
     this.stack = [];
+    this.future = [];
   }
   History.prototype.push = function (snapshot) {
     this.stack.push(snapshot);
     if (this.stack.length > this.limit) this.stack.shift();
+    this.future = [];
   };
   History.prototype.pop = function () {
     return this.stack.length ? this.stack.pop() : null;
   };
+  /** 現在状態をやり直し用に退避して、直前のスナップショットを返す。無ければ null。 */
+  History.prototype.undo = function (current) {
+    if (!this.stack.length) return null;
+    this.future.push(current);
+    if (this.future.length > this.limit) this.future.shift();
+    return this.stack.pop();
+  };
+  /** 現在状態を取り消し用に退避して、やり直し先のスナップショットを返す。無ければ null。 */
+  History.prototype.redo = function (current) {
+    if (!this.future.length) return null;
+    this.stack.push(current);
+    if (this.stack.length > this.limit) this.stack.shift();
+    return this.future.pop();
+  };
   History.prototype.canUndo = function () {
     return this.stack.length > 0;
   };
+  History.prototype.canRedo = function () {
+    return this.future.length > 0;
+  };
   History.prototype.clear = function () {
     this.stack = [];
+    this.future = [];
   };
+
+  /** PL表示で秘匿する駒か (隠蔽・除外中・マスク下)。名前・位置・数値のいずれも出さない。 */
+  function isSecretFromPL(state, p) {
+    return !!p && (p.hidden === true || p.excluded === true || hasCell(state.masks, p.x, p.y));
+  }
+
+  /** PL表示用の名前。秘匿駒は「？？？」、駒なしは「―」。 */
+  function plVisibleName(state, p) {
+    if (!p) return '―';
+    return isSecretFromPL(state, p) ? '？？？' : p.name;
+  }
+
+  /** 斜め1マス扱い (チェビシェフ距離) で移動範囲内か。 */
+  function isMoveWithinRadius(from, to, radius) {
+    return Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y)) <= radius;
+  }
+
+  /**
+   * 世代バックアップ一覧 ([{t, json}], 古い順) に新しい世代を加えた一覧を返す。
+   * 直近世代と同一内容なら加えず、limit 世代を超えた分は古い順に落とす。
+   */
+  function pushBackup(list, entry, limit) {
+    var out = (Array.isArray(list) ? list : []).filter(function (e) {
+      return e && typeof e.json === 'string' && typeof e.t === 'number';
+    });
+    if (!entry || typeof entry.json !== 'string') return out;
+    if (out.length && out[out.length - 1].json === entry.json) return out;
+    out.push({ t: typeof entry.t === 'number' ? entry.t : Date.now(), json: entry.json });
+    var max = limit || 5;
+    if (out.length > max) out = out.slice(out.length - max);
+    return out;
+  }
 
   return {
     STATE_VERSION: STATE_VERSION,
@@ -834,6 +886,10 @@
     rollDice: rollDice,
     parseCcfoliaCharacters: parseCcfoliaCharacters,
     addLog: addLog,
+    isSecretFromPL: isSecretFromPL,
+    plVisibleName: plVisibleName,
+    isMoveWithinRadius: isMoveWithinRadius,
+    pushBackup: pushBackup,
     History: History
   };
 });

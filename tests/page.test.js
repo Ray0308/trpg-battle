@@ -125,3 +125,61 @@ test('移動UX: 移動範囲レイヤー・タップ移動・フローティン�
   assert.match(css, /\.cell\.move-range\s*\{/);
   assert.match(css, /@media \(pointer: coarse\)/);
 });
+
+test('PL表示は閲覧専用: 編集・ダイス・ログ・操作ボタンが kp-only で隠れる', () => {
+  assert.match(html, /<details class="panel kp-only" open id="editor-panel">/);
+  assert.match(html, /<details class="panel kp-only" open>\s*<summary>ダイス<\/summary>/);
+  assert.match(html, /<details class="panel kp-only" open>\s*<summary>ログ<\/summary>/);
+  for (const id of ['btn-next', 'btn-undo', 'btn-redo', 'btn-save-json', 'btn-load-json', 'btn-undo-float']) {
+    assert.match(html, new RegExp('class="[^"]*kp-only[^"]*" id="' + id + '"'), id);
+  }
+  // 状態変更の入口 commit と undo/redo/ダイスが PL で止まる
+  assert.match(appJs, /function commit\(mutate, opts\) \{\s*if \(isPL\(\)\) return false;/);
+  assert.match(appJs, /function undo\(\) \{\s*if \(isPL\(\)\) return;/);
+  assert.match(appJs, /function redo\(\) \{\s*if \(isPL\(\)\) return;/);
+  assert.match(appJs, /function roll\(expr\) \{\s*if \(isPL\(\)\) return;/);
+  // ログ本文を PL の DOM に残さない
+  assert.match(appJs, /if \(isPL\(\)\) \{\s*\/\/ PL表示ではログ本文をDOMにも残さない/);
+});
+
+test('秘匿: 隠蔽駒はPLの盤面・行動順・上部バーに出ない', () => {
+  assert.match(appJs, /return isPL\(\) && C\.isSecretFromPL\(state, p\);/);
+  assert.match(appJs, /if \(isHiddenFromPL\(p\)\) return;/); // 盤面・行動順の両方
+  assert.match(appJs, /C\.plVisibleName\(state, cur\)/);
+  assert.match(appJs, /C\.plVisibleName\(state, next\)/);
+});
+
+test('ドラッグ移動も移動範囲内まで（Shift／移動制限なしが逃げ道）', () => {
+  assert.match(html, /id="move-free"/);
+  assert.match(appJs, /!C\.isMoveWithinRadius\(origin, t, settings\.moveRadius\)/);
+  assert.match(appJs, /settings\.freeMove/);
+  assert.match(appJs, /e\.shiftKey/);
+  assert.match(css, /\.drop-indicator\.out-range \{/);
+});
+
+test('破壊的操作に確認ダイアログがある', () => {
+  for (const re of [
+    /盤面全体をマスクしますか/,
+    /text \+ 'しますか？（元に戻すで復元できます）'/,
+    /ラウンドを更新しますか/,
+    /行動順をDEX順に並べ替えますか/,
+    /で上書きしますか？（元に戻すで読込前に戻せます）/
+  ]) assert.match(appJs, re, String(re));
+});
+
+test('世代バックアップと復元導線、保存失敗の常時警告', () => {
+  assert.match(html, /id="backup-select"/);
+  assert.match(html, /id="btn-backup-restore"/);
+  assert.match(appJs, /C\.pushBackup\(list, \{ t: now, json: json \}, BACKUP_LIMIT\)/);
+  assert.match(appJs, /function restoreBackup\(\)/);
+  assert.match(appJs, /自動保存に失敗しています[\s\S]{0,120}true, true\)/);
+});
+
+test('Undo/Redo: ボタン・ショートカット・履歴の永続化・連続操作の集約', () => {
+  assert.match(html, /id="btn-redo"/);
+  assert.match(appJs, /new C\.History\(100\)/);
+  assert.match(appJs, /key === 'z' && e\.shiftKey/);
+  assert.match(appJs, /function persistHistory\(\)/);
+  assert.match(appJs, /function loadHistory\(\)/);
+  assert.match(appJs, /coalesceKey/);
+});
