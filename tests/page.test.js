@@ -183,3 +183,28 @@ test('Undo/Redo: ボタン・ショートカット・履歴の永続化・連続
   assert.match(appJs, /function loadHistory\(\)/);
   assert.match(appJs, /coalesceKey/);
 });
+
+test('PLロック: 固定中は切り替えUIが出ず、解除とリンク作成の導線がある', () => {
+  assert.match(html, /id="pl-lock-badge"/);
+  assert.match(html, /id="btn-unlock"/);
+  assert.match(html, /id="pl-lock-code"/);
+  assert.match(html, /id="btn-pl-link"/);
+  assert.match(html, /id="pl-link-out"/);
+  // PL用リンク作成パネルはKP専用 (PL表示では出ない)
+  const panel = html.slice(html.indexOf('PL用リンク（PL表示に固定）') - 200, html.indexOf('id="pl-link-out"'));
+  assert.match(panel, /class="panel kp-only"/);
+  // ロック中は切り替えボタン自体を消す
+  assert.match(css, /body\.pl-locked #btn-view-toggle \{ display: none !important; \}/);
+  assert.match(appJs, /classList\.toggle\('pl-locked', plLocked\)/);
+  // 起動時の固定判定・解除・誤コード拒否
+  assert.match(appJs, /C\.decideInitialView\(/);
+  assert.match(appJs, /function unlockPlLock\(\)/);
+  assert.match(appJs, /C\.verifyUnlockCode\(code, settings\.plLockToken\)/);
+  assert.match(appJs, /コードが違います。PL表示のままです/);
+  // リンク作成: コードではなく照合値だけをURLに入れる
+  assert.match(appJs, /'\?view=pl&lock=' \+ settings\.kpCodeHash/);
+  assert.doesNotMatch(appJs, /lock=' \+ code/);
+  // PL→KP復帰の歯止め (コード設定済みはコード、未設定は確認)
+  assert.match(appJs, /KP表示に戻ります。解除コードを入力してください/);
+  assert.match(appJs, /画面共有中ではありませんか？/);
+});

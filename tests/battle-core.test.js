@@ -730,3 +730,40 @@ test('pushBackup: 世代ローテーションと同一内容の重複防止', ()
   // 壊れた要素は落とす
   assert.equal(C.pushBackup([{ t: 'x' }, null], { t: 1, json: 'a' }, 5).length, 1);
 });
+
+test('PLロック: リンクにコードは含まれず、照合値だけで解除判定できる', () => {
+  const link = C.buildPlLink('https://example.github.io/trpg-battle/?v=old#x', 'ひみつのことば');
+  assert.match(link, /^https:\/\/example\.github\.io\/trpg-battle\/\?view=pl&lock=[0-9a-f]{32}$/);
+  assert.equal(link.includes('ひみつ'), false);
+  const token = C.parsePlLock(new URL(link).search).token;
+  assert.equal(C.verifyUnlockCode('ひみつのことば', token), true);
+  assert.equal(C.verifyUnlockCode('ちがうコード', token), false);
+  assert.equal(C.verifyUnlockCode('', token), false);
+  assert.equal(C.verifyUnlockCode('ひみつのことば', 'not-a-token'), false);
+  // 同じコードは同じ照合値、違うコードは違う照合値
+  assert.equal(C.hashUnlockCode('abcd'), C.hashUnlockCode('abcd'));
+  assert.notEqual(C.hashUnlockCode('abcd'), C.hashUnlockCode('abce'));
+});
+
+test('PLロック: URL指定・前回ロック中はPL固定、通常URLは自由', () => {
+  const token = C.hashUnlockCode('code1234');
+  // PL用リンクで開いた場合
+  assert.deepEqual(
+    C.decideInitialView({ search: '?view=pl&lock=' + token, storedViewMode: 'KP', storedToken: null }),
+    { viewMode: 'PL', plLocked: true, lockToken: token });
+  // 再読み込み (パラメータなしでも前回ロック中なら固定継続)
+  assert.deepEqual(
+    C.decideInitialView({ search: '', storedViewMode: 'PL', storedToken: token }),
+    { viewMode: 'PL', plLocked: true, lockToken: token });
+  // 通常URL・ロックなしはKPで自由
+  assert.deepEqual(
+    C.decideInitialView({ search: '', storedViewMode: 'KP', storedToken: null }),
+    { viewMode: 'KP', plLocked: false, lockToken: null });
+  // view=pl のみ (ロックなし) は固定されない
+  assert.deepEqual(
+    C.decideInitialView({ search: '?view=pl', storedViewMode: 'KP', storedToken: null }),
+    { viewMode: 'PL', plLocked: false, lockToken: null });
+  // 壊れた lock 値は無視される
+  assert.equal(C.decideInitialView({ search: '?view=pl&lock=xyz', storedViewMode: 'KP', storedToken: null }).plLocked, false);
+  assert.equal(C.decideInitialView({ search: '', storedViewMode: 'KP', storedToken: 'broken' }).plLocked, false);
+});

@@ -478,6 +478,12 @@ body.mode-pl .order-item.faction-enemy .ord-stats { visibility: hidden; }
 /* ---------- PL 表示 ---------- */
 body.mode-pl .kp-only { display: none !important; }
 
+/* ---------- PLロック ---------- */
+/* ロック中は切り替えUI自体を出さない。解除ボタンだけ小さく残す。 */
+body.pl-locked #btn-view-toggle { display: none !important; }
+.pill-lock { background: #173a5c; border-color: var(--pc); }
+.btn-unlock { opacity: .75; font-size: 11px; }
+
 /* ---------- レスポンシブ ---------- */
 @media (max-width: 960px) {
   .layout { grid-template-columns: minmax(0, 1fr); }

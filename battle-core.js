@@ -827,6 +827,70 @@
     return Math.max(Math.abs(to.x - from.x), Math.abs(to.y - from.y)) <= radius;
   }
 
+
+  // ---------- PLロック ----------
+  // 静的サイトのため完全な秘匿はできない。目的は「うっかり・好奇心でKP表示に戻せない」こと。
+  // リンクには解除コードそのものではなく照合用のハッシュ値だけを含める。
+
+  /** 解除コードの照合用ハッシュ (cyrb53 x2)。コード自体は保存・送信しない。 */
+  function hashUnlockCode(code) {
+    var str = 'trpg-battle-pl-lock:' + String(code == null ? '' : code);
+    function cyrb(seed) {
+      var h1 = 0xdeadbeef ^ seed, h2 = 0x41c6ce57 ^ seed;
+      for (var i = 0; i < str.length; i++) {
+        var ch = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+    }
+    return cyrb(0) + cyrb(0x9e3779b9);
+  }
+
+  function isLockToken(v) {
+    return typeof v === 'string' && /^[0-9a-f]{32}$/.test(v);
+  }
+
+  /** 入力コードが照合値と一致するか。 */
+  function verifyUnlockCode(code, token) {
+    return isLockToken(token) && typeof code === 'string' && code.length > 0 &&
+      hashUnlockCode(code) === token;
+  }
+
+  /** URLクエリ (?view=pl&lock=xxxx) からPLロック指定を読む。 */
+  function parsePlLock(search) {
+    var params;
+    try { params = new URLSearchParams(String(search || '')); } catch (e) { return { view: null, token: null }; }
+    var view = params.get('view');
+    var token = params.get('lock');
+    return {
+      view: view === 'pl' ? 'PL' : (view === 'kp' ? 'KP' : null),
+      token: isLockToken(token) ? token : null
+    };
+  }
+
+  /** KPが配るPL用リンクを作る。既存クエリは落とし、コードは含めない。 */
+  function buildPlLink(baseUrl, code) {
+    var base = String(baseUrl || '').split('#')[0].split('?')[0];
+    return base + '?view=pl&lock=' + hashUnlockCode(code);
+  }
+
+  /**
+   * 起動時の表示を決める。
+   * URLのロック指定、または前回ロック中 (storedToken) ならPL固定。
+   * ロックなしの通常URLは保存済み表示モード (既定KP) で自由に切り替えできる。
+   */
+  function decideInitialView(opts) {
+    var o = opts || {};
+    var parsed = parsePlLock(o.search);
+    var token = parsed.token || (isLockToken(o.storedToken) ? o.storedToken : null);
+    if (token) return { viewMode: 'PL', plLocked: true, lockToken: token };
+    if (parsed.view) return { viewMode: parsed.view, plLocked: false, lockToken: null };
+    return { viewMode: o.storedViewMode === 'PL' ? 'PL' : 'KP', plLocked: false, lockToken: null };
+  }
+
   /**
    * 世代バックアップ一覧 ([{t, json}], 古い順) に新しい世代を加えた一覧を返す。
    * 直近世代と同一内容なら加えず、limit 世代を超えた分は古い順に落とす。
@@ -890,6 +954,12 @@
     plVisibleName: plVisibleName,
     isMoveWithinRadius: isMoveWithinRadius,
     pushBackup: pushBackup,
+    hashUnlockCode: hashUnlockCode,
+    isLockToken: isLockToken,
+    verifyUnlockCode: verifyUnlockCode,
+    parsePlLock: parsePlLock,
+    buildPlLink: buildPlLink,
+    decideInitialView: decideInitialView,
     History: History
   };
 });

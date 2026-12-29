@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-3">
+  <meta name="app-version" content="20261230-4">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-3">
+  <link rel="stylesheet" href="style.css?v=20261230-4">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -23,6 +23,8 @@
       <button type="button" class="btn kp-only" id="btn-load-json" title="JSONファイルから戦闘データを読み込む">読込</button>
       <input type="file" id="file-json" accept="application/json,.json" hidden>
       <button type="button" class="btn btn-mode" id="btn-view-toggle" title="KP表示とPL表示を切り替える">KP表示中</button>
+      <span class="pill pill-lock" id="pl-lock-badge" hidden>🔒 PL表示（固定）</span>
+      <button type="button" class="btn btn-sm btn-unlock" id="btn-unlock" title="KP用の解除コードを入力して固定を外す" hidden>KPの方はこちら</button>
     </div>
     <div class="status-msg" id="status-msg" role="status" aria-live="polite"></div>
   </header>
@@ -213,6 +215,23 @@
       </details>
 
       <details class="panel kp-only">
+        <summary>PL用リンク（PL表示に固定）</summary>
+        <div class="panel-body">
+          <p class="note">PLにこのページを見せるとき用のリンクを作ります。そのリンクで開くとPL表示に固定され、KP表示への切り替えボタン自体が出ません。解除には下のコードが必要です。</p>
+          <label class="block">解除コード（KPだけが知る言葉。4文字以上）
+            <input type="password" id="pl-lock-code" autocomplete="off" placeholder="例: ひみつのことば">
+          </label>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-pl-link">PL用リンクを作ってコピー</button>
+          </div>
+          <label class="block">PL用リンク
+            <input type="text" id="pl-link-out" readonly placeholder="ここにリンクが出ます">
+          </label>
+          <p class="note" id="pl-lock-note">コードを設定すると、画面共有中にPL表示からKP表示へ戻るときもコード入力が必要になります（誤って秘匿が映るのを防ぎます）。</p>
+        </div>
+      </details>
+
+      <details class="panel kp-only">
         <summary>盤面設定</summary>
         <div class="panel-body">
           <form id="board-form" class="form-grid" autocomplete="off">
@@ -247,7 +266,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-3"></script>
-  <script src="app.js?v=20261230-3"></script>
+  <script src="battle-core.js?v=20261230-4"></script>
+  <script src="app.js?v=20261230-4"></script>
 </body>
 </html>

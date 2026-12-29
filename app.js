@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-3';
+  var APP_VERSION = '20261230-4';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -38,7 +38,8 @@
 
   var state = C.createDefaultState();
   var history = new C.History(100);
-  var settings = { viewMode: 'KP', moveRadius: 5, freeMove: false };
+  var settings = { viewMode: 'KP', moveRadius: 5, freeMove: false, plLockToken: null, kpCodeHash: null };
+  var plLocked = false;
   var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [] };
   var saveTimer = null;
   var saveFailed = false;
@@ -258,6 +259,8 @@
         // 旧版の設定に残る連携用項目は読み捨てて無視する (次回保存時に消える)
         settings.moveRadius = C.toInt(parsed.moveRadius, 5, 1, 30);
         settings.freeMove = parsed.freeMove === true;
+        settings.plLockToken = C.isLockToken(parsed.plLockToken) ? parsed.plLockToken : null;
+        settings.kpCodeHash = C.isLockToken(parsed.kpCodeHash) ? parsed.kpCodeHash : null;
       }
     } catch (e) { /* 壊れた設定は既定値で続行 */ }
     try {
@@ -310,6 +313,11 @@
     document.body.classList.toggle('mode-pl', isPL());
     document.body.classList.toggle('mode-kp', !isPL());
     byId('btn-view-toggle').textContent = isPL() ? 'PL表示中' : 'KP表示中';
+    document.body.classList.toggle('pl-locked', plLocked);
+    var badge = byId('pl-lock-badge');
+    if (badge) badge.hidden = !plLocked;
+    var unlockBtn = byId('btn-unlock');
+    if (unlockBtn) unlockBtn.hidden = !plLocked;
   }
 
   function renderBoard() {
@@ -1397,6 +1405,81 @@
     replaceState(fresh, '新しい戦闘を開始');
   }
 
+
+  // ---------- PLロック ----------
+
+  /** 起動時: URLのロック指定 or 前回ロック中ならPL固定にする (再読み込みでも続く)。 */
+  function applyInitialView() {
+    var decided = C.decideInitialView({
+      search: window.location.search,
+      storedViewMode: settings.viewMode,
+      storedToken: settings.plLockToken
+    });
+    plLocked = decided.plLocked;
+    settings.viewMode = decided.viewMode;
+    settings.plLockToken = decided.lockToken;
+    if (plLocked) saveSettings();
+    if (plLocked) {
+      var sel = selectedPiece();
+      if (sel && isHiddenFromPL(sel)) ui.selectedId = null;
+    }
+  }
+
+  /** PL固定の解除。コードが合ったときだけKP表示に戻る。 */
+  function unlockPlLock() {
+    if (!plLocked) return;
+    var code = window.prompt('KP用の解除コードを入力してください。');
+    if (code === null) return;
+    if (!C.verifyUnlockCode(code, settings.plLockToken)) {
+      showStatus('コードが違います。PL表示のままです。', true);
+      return;
+    }
+    plLocked = false;
+    settings.plLockToken = null;
+    settings.viewMode = 'KP';
+    saveSettings();
+    try {
+      window.history.replaceState(null, '', window.location.pathname);
+    } catch (e) { /* URL書き換え不可でも解除自体は有効 */ }
+    renderAll();
+    showStatus('PL固定を解除しました（KP表示）');
+  }
+
+  /** KPが解除コードを設定し、PL用リンクを作ってコピーする。リンクにコードは含めない。 */
+  function makePlLink() {
+    if (isPL()) return;
+    var input = byId('pl-lock-code');
+    var code = input ? input.value : '';
+    if (code) {
+      if (code.length < 4) {
+        showStatus('解除コードは4文字以上にしてください。', true);
+        return;
+      }
+      settings.kpCodeHash = C.hashUnlockCode(code);
+      saveSettings();
+      input.value = '';
+    }
+    if (!settings.kpCodeHash) {
+      showStatus('先に解除コード（4文字以上）を入力してください。', true);
+      return;
+    }
+    var base = window.location.origin + window.location.pathname;
+    var link = base + '?view=pl&lock=' + settings.kpCodeHash;
+    var out = byId('pl-link-out');
+    if (out) { out.value = link; out.select(); }
+    var done = function () {
+      showStatus('PL用リンクをコピーしました。このリンクで開くとPL表示に固定されます。');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(done, function () {
+        showStatus('リンクを作りました。下の欄からコピーしてください。');
+      });
+    } else {
+      try { document.execCommand('copy'); done(); }
+      catch (e) { showStatus('リンクを作りました。下の欄からコピーしてください。'); }
+    }
+  }
+
   // ---------- 初期化 ----------
 
   function isTypingTarget(t) {
@@ -1426,6 +1509,21 @@
     byId('btn-load-json').addEventListener('click', function () { byId('file-json').click(); });
     byId('file-json').addEventListener('change', importJsonFile);
     byId('btn-view-toggle').addEventListener('click', function () {
+      if (plLocked) return; // ロック中は切り替えUI自体を出していない (念のための二重防御)
+      if (isPL()) {
+        // 画面共有中に誤って秘匿を映さないよう、KPへ戻る操作には歯止めをかける。
+        // コード設定済みならコード入力、未設定なら確認ダイアログ。
+        if (settings.kpCodeHash) {
+          var code = window.prompt('KP表示に戻ります。解除コードを入力してください。');
+          if (code === null) return;
+          if (!C.verifyUnlockCode(code, settings.kpCodeHash)) {
+            showStatus('コードが違います。PL表示のままです。', true);
+            return;
+          }
+        } else if (!window.confirm('KP表示に戻ります。隠蔽・マスク下の駒やログが見えるようになります。画面共有中ではありませんか？')) {
+          return;
+        }
+      }
       settings.viewMode = isPL() ? 'KP' : 'PL';
       saveSettings();
       var sel = selectedPiece();
@@ -1434,6 +1532,8 @@
       showStatus(isPL() ? 'PL表示: 閲覧専用です。隠蔽・マスク下・除外中の駒とログは表示されません'
         : 'KP表示: マスクは半透明で表示されます');
     });
+    on('btn-unlock', 'click', unlockPlLock);
+    on('btn-pl-link', 'click', makePlLink);
 
     var board = byId('board');
     board.addEventListener('pointerdown', onBoardPointerDown);
@@ -1521,6 +1621,7 @@
 
   function init() {
     var restored = loadLocal();
+    applyInitialView();
     loadHistory();
     bind();
     renderSettingsForm();
