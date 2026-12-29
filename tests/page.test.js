@@ -247,4 +247,7 @@ test('アニメーション: 移動スライド・攻撃演出・トグルの導
   assert.match(css, /#fx-layer \{ z-index: 4/);
   assert.match(css, /#mask-layer \{ z-index: 5; \}/);
   assert.match(css, /\.hpbar i \{ transition: width/);
+  // 駒ラベルは頭3文字 (見切れ防止)、フルネームは title/aria-label と行動順・編集欄
+  assert.match(appJs, /C\.pieceLabel\(p\.name\)/);
+  assert.doesNotMatch(appJs, /'piece-name', p\.name/);
 });

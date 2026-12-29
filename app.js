@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-5';
+  var APP_VERSION = '20261230-6';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -681,7 +681,9 @@
         bar.appendChild(fill);
         div.appendChild(bar);
       }
-      div.appendChild(el('div', 'piece-name', p.name));
+      var nameLabel = el('div', 'piece-name', C.pieceLabel(p.name));
+      nameLabel.setAttribute('aria-label', p.name);
+      div.appendChild(nameLabel);
       frag.appendChild(div);
     });
     layer.replaceChildren(frag);

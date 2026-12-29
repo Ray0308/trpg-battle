@@ -108,6 +108,13 @@
     return Array.from(s.replace(/\s+/g, '')).slice(0, 2).join('');
   }
 
+  /** 盤面の駒ラベル用に名前の頭3文字だけを返す (見切れ防止)。フルネームは行動順・編集欄で確認する。 */
+  function pieceLabel(name) {
+    var s = toStr(name, LIMITS.maxName).trim();
+    if (!s) return '?';
+    return Array.from(s).slice(0, 3).join('');
+  }
+
   function normalizeStat(raw, defMax) {
     var obj = raw && typeof raw === 'object' ? raw : {};
     var max = toInt(obj.max, defMax, 0, LIMITS.maxStat);
@@ -977,6 +984,7 @@
     isSafeImageSrc: isSafeImageSrc,
     sanitizeImage: sanitizeImage,
     initials: initials,
+    pieceLabel: pieceLabel,
     createPiece: createPiece,
     createDefaultState: createDefaultState,
     normalizeState: normalizeState,

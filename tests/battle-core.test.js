@@ -561,6 +561,15 @@ test('initials / cellLabel', () => {
   assert.equal(C.cellLabel(26, 0), 'AA1');
 });
 
+test('pieceLabel: 駒ラベルは頭3文字まで', () => {
+  assert.equal(C.pieceLabel('深きものども'), '深きも');
+  assert.equal(C.pieceLabel('浦井 京介'), '浦井 ');
+  assert.equal(C.pieceLabel('alice'), 'ali');
+  assert.equal(C.pieceLabel('猫'), '猫');
+  assert.equal(C.pieceLabel('  '), '?');
+  assert.equal(C.pieceLabel('𐮷野家太郎'), '𐮷野家');
+});
+
 const CCFOLIA_SAMPLE = '{"kind":"character","data":{"name":"浦井 京介 (うらい きょうすけ)","initiative":40,"externalUrl":"https://iachara.com/view/14394807","iconUrl":"https://image.iaproject.app/55f766e7-802c-4ff2-b547-38559920d07b","commands":"CC<={SAN} 【正気度ロール】\\nCC<=65 【目星】\\n","status":[{"label":"HP","value":11,"max":11},{"label":"MP","value":10,"max":10},{"label":"SAN","value":57,"max":57},{"label":"幸運","value":60,"max":60}],"params":[{"label":"STR","value":"50"},{"label":"CON","value":"50"},{"label":"POW","value":"50"},{"label":"DEX","value":"40"},{"label":"APP","value":"50"},{"label":"SIZ","value":"65"},{"label":"INT","value":"80"},{"label":"EDU","value":"30"},{"label":"BLD","value":"0"},{"label":"MOV","value":"7"}]}}';
 
 function ccChar(data) {
