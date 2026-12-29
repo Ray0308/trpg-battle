@@ -907,6 +907,63 @@
     return out;
   }
 
+  // ---------- アニメーション用差分 ----------
+
+  /** 移動スライドの所要時間 (ms)。距離に応じて伸び、上限で止まる。移動なしは0。 */
+  function slideDurationMs(from, to) {
+    if (!from || !to) return 0;
+    var dist = Math.hypot(to.x - from.x, to.y - from.y);
+    if (!dist) return 0;
+    return Math.min(650, Math.round(220 + dist * 90));
+  }
+
+  /** アニメーション設定の実効値。未設定 (null) なら reduced-motion を尊重する。 */
+  function animationsEnabled(setting, prefersReducedMotion) {
+    if (setting === true) return true;
+    if (setting === false) return false;
+    return !prefersReducedMotion;
+  }
+
+  /**
+   * 更新前後の見た目スナップショットを比べて、アニメーションすべき変化を返す。
+   * スナップショット形式: { pieces: [{id,x,y,faction,secret,hp:{cur},mp:{cur},san:{cur}}], round, currentId }
+   * secret は「PLに秘匿か」で、PL表示で演出を出すかどうかの判定に使う (位置・数値の漏洩防止)。
+   */
+  function diffForAnimation(prev, next) {
+    var out = { moves: [], statChanges: [], added: [], removed: [],
+      roundChanged: false, currentChanged: false, round: null, currentId: null };
+    if (!prev || !next) return out;
+    var prevById = {};
+    (prev.pieces || []).forEach(function (p) { prevById[p.id] = p; });
+    var nextIds = {};
+    (next.pieces || []).forEach(function (p) {
+      nextIds[p.id] = true;
+      var before = prevById[p.id];
+      if (!before) { out.added.push({ id: p.id, secret: !!p.secret }); return; }
+      if (before.x !== p.x || before.y !== p.y) {
+        out.moves.push({ id: p.id, from: { x: before.x, y: before.y }, to: { x: p.x, y: p.y },
+          secretBefore: !!before.secret, secretAfter: !!p.secret });
+      }
+      ['hp', 'mp', 'san'].forEach(function (k) {
+        var a = before[k] && before[k].cur;
+        var b = p[k] && p[k].cur;
+        if (typeof a === 'number' && typeof b === 'number' && a !== b) {
+          out.statChanges.push({ id: p.id, stat: k, delta: b - a, faction: p.faction,
+            secretBefore: !!before.secret, secretAfter: !!p.secret });
+        }
+      });
+    });
+    (prev.pieces || []).forEach(function (p) {
+      if (!nextIds[p.id]) out.removed.push({ id: p.id, secret: !!p.secret });
+    });
+    out.roundChanged = prev.round !== next.round;
+    out.round = next.round;
+    out.currentChanged = prev.currentId !== next.currentId;
+    out.currentId = next.currentId;
+    return out;
+  }
+
+
   return {
     STATE_VERSION: STATE_VERSION,
     FACTIONS: FACTIONS,
@@ -960,6 +1017,9 @@
     parsePlLock: parsePlLock,
     buildPlLink: buildPlLink,
     decideInitialView: decideInitialView,
+    slideDurationMs: slideDurationMs,
+    animationsEnabled: animationsEnabled,
+    diffForAnimation: diffForAnimation,
     History: History
   };
 });

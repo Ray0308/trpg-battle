@@ -208,3 +208,43 @@ test('PLロック: 固定中は切り替えUIが出ず、解除とリンク作�
   assert.match(appJs, /KP表示に戻ります。解除コードを入力してください/);
   assert.match(appJs, /画面共有中ではありませんか？/);
 });
+
+test('アニメーション: 移動スライド・攻撃演出・トグルの導線がある', () => {
+  assert.match(html, /id="anim-toggle"/);
+  assert.match(html, /id="fx-layer"/);
+  assert.match(html, /id="round-banner"/);
+  assert.match(html, /id="ed-attack"/);
+  assert.match(html, /id="ed-attack-dmg"/);
+  assert.match(html, /id="ed-attack-cancel"/);
+  // 攻撃UIはKP専用パネル内 (PL表示では出ない)
+  const editor = html.slice(html.indexOf('id="editor-panel"') - 100, html.indexOf('id="ed-set-active"'));
+  assert.match(editor, /class="panel kp-only"/);
+  assert.match(editor, /attack-row kp-only/);
+  // 差分検知→描画後再生、ドラッグ確定では二重スライドしない
+  assert.match(appJs, /C\.diffForAnimation\(prevVisual, captureVisual\(state\)\)/);
+  assert.match(appJs, /function applyFx\(\)/);
+  assert.match(appJs, /suppressSlideIds\[d\.id\] = true/);
+  assert.match(appJs, /C\.slideDurationMs\(m\.from, m\.to\)/);
+  // PLでは秘匿駒の移動・数値・攻撃演出を出さない (敵の数値も出さない)
+  assert.match(appJs, /isPL\(\) && \(m\.secretBefore \|\| m\.secretAfter\)/);
+  assert.match(appJs, /isPL\(\) && c\.faction === '敵'/);
+  assert.match(appJs, /isPL\(\) && \(isHiddenFromPL\(from\) \|\| isHiddenFromPL\(to\)\)/);
+  // 攻撃: 対象選択→ダメージ適用＋ログ、Escで中止
+  assert.match(appJs, /function startAttack\(\)/);
+  assert.match(appJs, /function doAttack\(targetId\)/);
+  assert.match(appJs, /'攻撃: ' \+ from\.name/);
+  assert.match(appJs, /e\.key === 'Escape' && ui\.attackFromId/);
+  // オフ設定と reduced-motion
+  assert.match(appJs, /C\.animationsEnabled\(settings\.animations, reduced\)/);
+  assert.match(appJs, /prefers-reduced-motion: reduce/);
+  assert.match(css, /body\.anim-off/);
+  // 演出CSS: スライド・斬撃・被弾・ポップ・バナー。演出レイヤーはマスクの下
+  assert.match(css, /\.piece\.sliding/);
+  assert.match(css, /@keyframes fx-slash/);
+  assert.match(css, /@keyframes fx-hit/);
+  assert.match(css, /@keyframes fx-pop/);
+  assert.match(css, /@keyframes fx-banner/);
+  assert.match(css, /#fx-layer \{ z-index: 4/);
+  assert.match(css, /#mask-layer \{ z-index: 5; \}/);
+  assert.match(css, /\.hpbar i \{ transition: width/);
+});

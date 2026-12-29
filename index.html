@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-4">
+  <meta name="app-version" content="20261230-5">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-4">
+  <link rel="stylesheet" href="style.css?v=20261230-5">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -22,6 +22,7 @@
       <button type="button" class="btn kp-only" id="btn-save-json" title="戦闘データをJSONファイルに書き出す">保存</button>
       <button type="button" class="btn kp-only" id="btn-load-json" title="JSONファイルから戦闘データを読み込む">読込</button>
       <input type="file" id="file-json" accept="application/json,.json" hidden>
+      <label class="inline anim-toggle" title="移動スライド・攻撃演出などのアニメーション"><input type="checkbox" id="anim-toggle" checked> アニメ</label>
       <button type="button" class="btn btn-mode" id="btn-view-toggle" title="KP表示とPL表示を切り替える">KP表示中</button>
       <span class="pill pill-lock" id="pl-lock-badge" hidden>🔒 PL表示（固定）</span>
       <button type="button" class="btn btn-sm btn-unlock" id="btn-unlock" title="KP用の解除コードを入力して固定を外す" hidden>KPの方はこちら</button>
@@ -62,11 +63,13 @@
           <div class="layer" id="move-layer"></div>
           <div class="layer" id="range-layer"></div>
           <div class="layer" id="piece-layer"></div>
+          <div class="layer" id="fx-layer" aria-hidden="true"></div>
           <div class="layer" id="warn-layer"></div>
           <div class="layer" id="mask-layer"></div>
           <div class="drop-indicator" id="drop-indicator" hidden><span id="drop-label"></span></div>
         </div>
       </div>
+      <div class="round-banner" id="round-banner" aria-hidden="true" hidden></div>
       <button type="button" class="btn btn-undo-float kp-only" id="btn-undo-float" title="直前の操作を取り消す" hidden>↶ 元に戻す</button>
       <p class="hint kp-only" id="board-hint">駒をタップで選択すると移動範囲（青緑）が光ります。そのまま行き先マスをタップ、または駒をドラッグして離すと移動します（ドラッグも移動範囲内まで。範囲外へ置く場合はShiftを押しながら離すか「移動制限なし」を入れてください）。マスク・予告範囲はモードを切り替えてマスをクリック（ドラッグで連続塗り）。</p>
     </section>
@@ -171,6 +174,12 @@
               <button type="button" class="btn btn-sm" id="ed-image-clear">画像を外す</button>
             </div>
             <label class="block kp-only">メモ<textarea id="ed-memo" rows="3" maxlength="2000"></textarea></label>
+            <div class="attack-row kp-only">
+              <button type="button" class="btn btn-sm btn-attack" id="ed-attack" title="この駒で攻撃します。押したあと対象の駒をタップしてください">⚔ 攻撃</button>
+              <label class="inline">ダメージ <input type="number" id="ed-attack-dmg" min="0" max="9999" value="0" class="num-sm" aria-label="攻撃ダメージ（0なら演出のみ）"></label>
+              <button type="button" class="btn btn-sm" id="ed-attack-cancel" hidden>対象選択をやめる</button>
+              <span class="note">0なら演出のみ。対象をタップすると斬撃演出＋HP減少</span>
+            </div>
             <div class="row-actions">
               <button type="button" class="btn btn-sm" id="ed-set-active">この駒を行動中にする</button>
               <button type="button" class="btn btn-sm kp-only" id="ed-exclude">この駒を除外</button>
@@ -266,7 +275,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-4"></script>
-  <script src="app.js?v=20261230-4"></script>
+  <script src="battle-core.js?v=20261230-5"></script>
+  <script src="app.js?v=20261230-5"></script>
 </body>
 </html>

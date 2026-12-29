@@ -767,3 +767,45 @@ test('PLロック: URL指定・前回ロック中はPL固定、通常URLは自�
   assert.equal(C.decideInitialView({ search: '?view=pl&lock=xyz', storedViewMode: 'KP', storedToken: null }).plLocked, false);
   assert.equal(C.decideInitialView({ search: '', storedViewMode: 'KP', storedToken: 'broken' }).plLocked, false);
 });
+
+test('アニメーション: スライド時間は距離で伸び上限で止まる', () => {
+  assert.equal(C.slideDurationMs({ x: 0, y: 0 }, { x: 0, y: 0 }), 0);
+  const near = C.slideDurationMs({ x: 0, y: 0 }, { x: 2, y: 0 }); // A1→C1
+  const far = C.slideDurationMs({ x: 0, y: 0 }, { x: 9, y: 7 });
+  assert.ok(near >= 300 && near < far, near + ' < ' + far);
+  assert.equal(C.slideDurationMs({ x: 0, y: 0 }, { x: 60, y: 60 }), 650);
+});
+
+test('アニメーション: 設定未設定なら reduced-motion を尊重する', () => {
+  assert.equal(C.animationsEnabled(null, false), true);
+  assert.equal(C.animationsEnabled(null, true), false);
+  assert.equal(C.animationsEnabled(true, true), true); // 明示オンは優先
+  assert.equal(C.animationsEnabled(false, false), false);
+});
+
+test('アニメーション差分: 移動・数値・追加・行動中・ラウンドを検知し秘匿フラグを運ぶ', () => {
+  const snap = (pieces, round, currentId) => ({ pieces, round, currentId });
+  const piece = (id, x, y, hp, secret) => ({
+    id, x, y, faction: '敵', secret: !!secret,
+    hp: { cur: hp }, mp: { cur: 5 }, san: { cur: 50 }
+  });
+  const prev = snap([piece('a', 0, 0, 10), piece('b', 3, 3, 8, true)], 1, 'a');
+  const next = snap([piece('a', 2, 0, 7), piece('b', 4, 3, 8, true), piece('c', 1, 1, 10)], 2, 'b');
+  const d = C.diffForAnimation(prev, next);
+  assert.deepEqual(d.moves.map((m) => [m.id, m.from, m.to, m.secretBefore]), [
+    ['a', { x: 0, y: 0 }, { x: 2, y: 0 }, false],
+    ['b', { x: 3, y: 3 }, { x: 4, y: 3 }, true]
+  ]);
+  assert.deepEqual(d.statChanges, [
+    { id: 'a', stat: 'hp', delta: -3, faction: '敵', secretBefore: false, secretAfter: false }
+  ]);
+  assert.deepEqual(d.added, [{ id: 'c', secret: false }]);
+  assert.equal(d.roundChanged, true);
+  assert.equal(d.round, 2);
+  assert.equal(d.currentChanged, true);
+  assert.equal(d.currentId, 'b');
+  // 変化なし・不正入力では空差分
+  const none = C.diffForAnimation(prev, prev);
+  assert.deepEqual([none.moves.length, none.statChanges.length, none.roundChanged], [0, 0, false]);
+  assert.equal(C.diffForAnimation(null, next).moves.length, 0);
+});

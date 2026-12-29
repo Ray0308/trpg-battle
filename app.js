@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-4';
+  var APP_VERSION = '20261230-5';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -38,9 +38,13 @@
 
   var state = C.createDefaultState();
   var history = new C.History(100);
-  var settings = { viewMode: 'KP', moveRadius: 5, freeMove: false, plLockToken: null, kpCodeHash: null };
+  var settings = { viewMode: 'KP', moveRadius: 5, freeMove: false, plLockToken: null, kpCodeHash: null, animations: null };
   var plLocked = false;
-  var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [] };
+  var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [], attackFromId: null };
+  var pendingFx = null; // 次回描画後に再生する更新アニメーション (差分)
+  var pendingAttack = null; // 攻撃演出 {fromId, toId, damage}
+  var suppressSlideIds = {}; // ドラッグ確定直後の二重スライド防止
+  var lastFx = null; // PL表示へ切り替えたときに直近の更新を再生するための控え
   var saveTimer = null;
   var saveFailed = false;
   var lastBackupAt = 0;
@@ -95,6 +99,215 @@
     return ui.selectedId ? C.getPiece(state, ui.selectedId) : null;
   }
 
+
+  // ---------- アニメーション ----------
+
+  /** アニメーションの実効値。未設定なら prefers-reduced-motion を尊重する。 */
+  function animationsOn() {
+    var reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    return C.animationsEnabled(settings.animations, reduced);
+  }
+
+  /** 更新前後の差分を取るための見た目スナップショット。secret はPL秘匿判定用。 */
+  function captureVisual(st) {
+    var cur = C.currentActor(st);
+    return {
+      pieces: st.pieces.map(function (p) {
+        return { id: p.id, x: p.x, y: p.y, faction: p.faction, secret: C.isSecretFromPL(st, p),
+          hp: { cur: p.hp.cur }, mp: { cur: p.mp.cur }, san: { cur: p.san.cur } };
+      }),
+      round: st.round,
+      currentId: cur ? cur.id : null
+    };
+  }
+
+  /** 変更前のスナップショットから差分を作り、描画後 (afterChange) に再生させる。 */
+  function queueFx(prevVisual) {
+    if (!prevVisual) { pendingFx = null; return; }
+    var diff = C.diffForAnimation(prevVisual, captureVisual(state));
+    diff.moves = diff.moves.filter(function (m) { return !suppressSlideIds[m.id]; });
+    suppressSlideIds = {};
+    pendingFx = diff;
+  }
+
+  function pieceEl(id) {
+    return byId('piece-layer').querySelector('.piece[data-id="' + id + '"]');
+  }
+
+  /** 描画済みDOMに対して更新アニメーションを再生する。PLでは秘匿駒の演出を出さない。 */
+  function applyFx() {
+    var fx = pendingFx;
+    pendingFx = null;
+    var attack = pendingAttack;
+    pendingAttack = null;
+    if (fx || attack) lastFx = { fx: fx, attack: attack, at: Date.now() };
+    if (!animationsOn()) return;
+    var cs = state.board.cellSize;
+    if (attack) playAttackFx(attack);
+    if (!fx) return;
+
+    // 移動スライド: 新マスに置かれた駒を旧マス位置へずらしてから滑らせる (FLIP)
+    fx.moves.forEach(function (m) {
+      if (isPL() && (m.secretBefore || m.secretAfter)) return; // 秘匿位置を漏らさない
+      var node = pieceEl(m.id);
+      if (!node) return;
+      var dx = (m.from.x - m.to.x) * cs;
+      var dy = (m.from.y - m.to.y) * cs;
+      var dur = C.slideDurationMs(m.from, m.to);
+      node.classList.add('sliding');
+      node.style.transition = 'none';
+      node.style.transform = 'translate(' + dx + 'px,' + dy + 'px)';
+      void node.offsetWidth; // 開始位置を確定させる
+      node.style.transition = 'transform ' + dur + 'ms cubic-bezier(.22,.9,.28,1)';
+      node.style.transform = '';
+      setTimeout(function () {
+        node.classList.remove('sliding');
+        node.style.transition = '';
+        node.style.transform = '';
+      }, dur + 60);
+    });
+
+    // 追加された駒はポップイン
+    fx.added.forEach(function (a) {
+      if (isPL() && a.secret) return;
+      var node = pieceEl(a.id);
+      if (node) node.classList.add('fx-spawn');
+    });
+
+    // 数値変化: 駒の上に増減ポップ + 行動順の行を光らせる (攻撃時は斬撃のあとに出す)
+    var statDelay = attack ? 320 : 0;
+    fx.statChanges.forEach(function (c) {
+      if (isPL() && (c.secretBefore || c.secretAfter)) return;
+      if (isPL() && c.faction === '敵') return; // PLでは敵の数値を出さない
+      setTimeout(function () {
+        var node = pieceEl(c.id);
+        if (node) {
+          var pop = el('span', 'fx-pop ' + (c.delta < 0 ? 'down' : 'up'),
+            STAT_LABEL[c.stat] + ' ' + (c.delta > 0 ? '+' : '') + c.delta);
+          node.appendChild(pop);
+          setTimeout(function () { pop.remove(); }, 1100);
+        }
+        var row = byId('order-list').querySelector('.order-item[data-id="' + c.id + '"]');
+        if (row) {
+          row.classList.add(c.delta < 0 ? 'fx-stat-down' : 'fx-stat-up');
+          setTimeout(function () { row.classList.remove('fx-stat-down', 'fx-stat-up'); }, 900);
+        }
+      }, statDelay);
+    });
+
+    // 行動中の切り替え: 新しい行動者を弾ませ、上部バーも光らせる
+    if (fx.currentChanged && fx.currentId) {
+      var curNode = pieceEl(fx.currentId);
+      if (curNode) curNode.classList.add('fx-turn');
+      var curRow = byId('order-list').querySelector('.order-item[data-id="' + fx.currentId + '"]');
+      if (curRow) curRow.classList.add('fx-turn');
+      var pill = document.querySelector('.pill-current');
+      if (pill) {
+        pill.classList.add('fx-pill');
+        setTimeout(function () { pill.classList.remove('fx-pill'); }, 900);
+      }
+    }
+
+    // ラウンド更新: 盤面中央にバナー
+    if (fx.roundChanged) {
+      var banner = byId('round-banner');
+      if (banner) {
+        banner.textContent = 'ラウンド ' + fx.round;
+        banner.hidden = false;
+        banner.classList.remove('show');
+        void banner.offsetWidth;
+        banner.classList.add('show');
+        setTimeout(function () { banner.hidden = true; banner.classList.remove('show'); }, 1500);
+      }
+    }
+  }
+
+  /** 攻撃演出: 踏み込み + 斬撃の閃光 + 対象の揺れ/赤フラッシュ。PLでは秘匿駒が絡むと出さない。 */
+  function playAttackFx(attack) {
+    var from = C.getPiece(state, attack.fromId);
+    var to = C.getPiece(state, attack.toId);
+    if (!from || !to) return;
+    if (isPL() && (isHiddenFromPL(from) || isHiddenFromPL(to))) return;
+    var cs = state.board.cellSize;
+    var fromEl = pieceEl(from.id);
+    var toEl = pieceEl(to.id);
+    var dx = to.x - from.x;
+    var dy = to.y - from.y;
+    var dist = Math.hypot(dx, dy) || 1;
+    if (fromEl) {
+      fromEl.style.setProperty('--lunge-x', (dx / dist * cs * 0.42) + 'px');
+      fromEl.style.setProperty('--lunge-y', (dy / dist * cs * 0.42) + 'px');
+      fromEl.classList.add('fx-lunge');
+      setTimeout(function () { fromEl.classList.remove('fx-lunge'); }, 520);
+    }
+    var layer = byId('fx-layer');
+    if (layer) {
+      var x1 = (from.x + 0.5) * cs;
+      var y1 = (from.y + 0.5) * cs;
+      var x2 = (to.x + 0.5) * cs;
+      var y2 = (to.y + 0.5) * cs;
+      var len = Math.hypot(x2 - x1, y2 - y1);
+      var slash = el('div', 'fx-slash');
+      slash.style.width = len + 'px';
+      slash.style.left = x1 + 'px';
+      slash.style.top = y1 + 'px';
+      slash.style.transform = 'rotate(' + Math.atan2(y2 - y1, x2 - x1) + 'rad)';
+      layer.appendChild(slash);
+      var impact = el('div', 'fx-impact');
+      impact.style.left = x2 + 'px';
+      impact.style.top = y2 + 'px';
+      impact.style.width = cs + 'px';
+      impact.style.height = cs + 'px';
+      layer.appendChild(impact);
+      setTimeout(function () { slash.remove(); impact.remove(); }, 700);
+    }
+    if (toEl) {
+      toEl.classList.add('fx-hit');
+      setTimeout(function () { toEl.classList.remove('fx-hit'); }, 620);
+    }
+    if (navigator.vibrate) navigator.vibrate(20);
+  }
+
+  /** 攻撃の対象選択を開始する (選択中の駒が攻撃側)。 */
+  function startAttack() {
+    var p = selectedPiece();
+    if (!p || isPL()) return;
+    ui.attackFromId = p.id;
+    renderBoard();
+    renderEditor();
+    showStatus('⚔ ' + p.name + ' の攻撃: 対象の駒をタップしてください（Esc・空きマスで中止）');
+  }
+
+  function cancelAttack(silent) {
+    if (!ui.attackFromId) return;
+    ui.attackFromId = null;
+    renderBoard();
+    renderEditor();
+    if (!silent) showStatus('攻撃の対象選択をやめました');
+  }
+
+  /** 対象確定: ダメージ欄の値だけHPを減らし (0なら演出のみ)、斬撃演出を再生する。 */
+  function doAttack(targetId) {
+    var fromId = ui.attackFromId;
+    var from = C.getPiece(state, fromId);
+    var to = C.getPiece(state, targetId);
+    ui.attackFromId = null;
+    if (!from || !to || fromId === targetId) { renderBoard(); renderEditor(); return; }
+    var dmgInput = byId('ed-attack-dmg');
+    var dmg = C.toInt(dmgInput ? dmgInput.value : 0, 0, 0, C.LIMITS.maxStat);
+    pendingAttack = { fromId: fromId, toId: targetId, damage: dmg };
+    var done = commit(function () {
+      var old = to.hp.cur;
+      if (dmg > 0) to.hp.cur = C.toInt(old - dmg, old, C.LIMITS.minStat, C.LIMITS.maxStat);
+      C.addLog(state, 'attack', '攻撃: ' + from.name + ' → ' + to.name +
+        (dmg > 0 ? '（HP ' + old + ' → ' + to.hp.cur + '）' : '（演出のみ）'));
+      return true;
+    });
+    if (done === false) { pendingAttack = null; renderBoard(); renderEditor(); return; }
+    renderEditor();
+    showStatus('⚔ ' + from.name + ' → ' + to.name + (dmg > 0 ? '（' + dmg + 'ダメージ）' : ''));
+  }
+
   // ---------- 状態変更・保存 ----------
 
   /**
@@ -105,8 +318,10 @@
   function commit(mutate, opts) {
     if (isPL()) return false;
     var snapshot = JSON.stringify(state);
+    var prevVisual = captureVisual(state);
     var result = mutate();
-    if (result === false) return false;
+    if (result === false) { pendingAttack = null; return false; }
+    queueFx(prevVisual);
     var key = opts && opts.coalesceKey;
     var now = Date.now();
     if (key && key === lastCommitKey && now - lastCommitAt < 1500 && history.canUndo()) {
@@ -123,7 +338,9 @@
 
   function afterChange() {
     if (ui.selectedId && !C.getPiece(state, ui.selectedId)) ui.selectedId = null;
+    if (ui.attackFromId && !C.getPiece(state, ui.attackFromId)) ui.attackFromId = null;
     renderAll();
+    applyFx();
     renderBoardSettings();
     scheduleSave();
   }
@@ -135,7 +352,9 @@
       showStatus('取り消せる操作がありません');
       return;
     }
+    var prevVisual = captureVisual(state);
     state = C.normalizeState(JSON.parse(snap));
+    queueFx(prevVisual);
     C.addLog(state, 'undo', '直前の操作を取り消しました');
     clearImportResult();
     lastCommitKey = null;
@@ -151,7 +370,9 @@
       showStatus('やり直せる操作がありません');
       return;
     }
+    var prevVisual = captureVisual(state);
     state = C.normalizeState(JSON.parse(snap));
+    queueFx(prevVisual);
     C.addLog(state, 'undo', '取り消した操作をやり直しました');
     clearImportResult();
     lastCommitKey = null;
@@ -261,6 +482,7 @@
         settings.freeMove = parsed.freeMove === true;
         settings.plLockToken = C.isLockToken(parsed.plLockToken) ? parsed.plLockToken : null;
         settings.kpCodeHash = C.isLockToken(parsed.kpCodeHash) ? parsed.kpCodeHash : null;
+        settings.animations = parsed.animations === true ? true : (parsed.animations === false ? false : null);
       }
     } catch (e) { /* 壊れた設定は既定値で続行 */ }
     try {
@@ -310,6 +532,9 @@
     if (redoBtn) redoBtn.disabled = !history.canRedo();
     var undoFloat = byId('btn-undo-float');
     if (undoFloat) undoFloat.hidden = !history.canUndo() || isPL();
+    document.body.classList.toggle('anim-off', !animationsOn());
+    var animToggle = byId('anim-toggle');
+    if (animToggle) animToggle.checked = animationsOn();
     document.body.classList.toggle('mode-pl', isPL());
     document.body.classList.toggle('mode-kp', !isPL());
     byId('btn-view-toggle').textContent = isPL() ? 'PL表示中' : 'KP表示中';
@@ -326,7 +551,7 @@
     board.style.setProperty('--cs', b.cellSize + 'px');
     board.style.setProperty('--cols', String(b.cols));
     board.style.setProperty('--rows', String(b.rows));
-    board.className = 'board tool-' + activeTool();
+    board.className = 'board tool-' + activeTool() + (ui.attackFromId ? ' attacking-mode' : '');
 
     var bg = byId('board-bg');
     if (b.background) {
@@ -435,6 +660,8 @@
       if (p.hidden) classes.push('state-hidden');
       if (p.casting) classes.push('casting');
       if (p.id === ui.selectedId) classes.push('selected');
+      if (ui.attackFromId && p.id === ui.attackFromId) classes.push('attack-source');
+      else if (ui.attackFromId) classes.push('attack-targetable');
       if (p.hp.max > 0 && p.hp.cur <= 0) classes.push('down');
       var div = el('div', classes.join(' '));
       div.dataset.id = p.id;
@@ -549,6 +776,8 @@
     var excludeBtn = byId('ed-exclude');
     if (excludeBtn) excludeBtn.textContent = p.excluded ? '除外から復帰' : 'この駒を除外';
     byId('ed-set-active').disabled = !!p.excluded;
+    var atkCancel = byId('ed-attack-cancel');
+    if (atkCancel) atkCancel.hidden = !ui.attackFromId;
   }
 
   function formatTime(t) {
@@ -596,6 +825,7 @@
   // ---------- 選択 ----------
 
   function selectPiece(id, fromOrder) {
+    if (ui.attackFromId && id !== ui.attackFromId) ui.attackFromId = null;
     ui.selectedId = id && C.getPiece(state, id) ? id : null;
     renderBoard();
     renderOrder();
@@ -630,6 +860,11 @@
       if (isPL()) {
         // PL表示は閲覧専用: 選択だけ許可し、ドラッグ・タップ移動はしない
         selectPiece(pieceEl ? pieceEl.dataset.id : null);
+        return;
+      }
+      if (ui.attackFromId) {
+        if (pieceEl && pieceEl.dataset.id !== ui.attackFromId) doAttack(pieceEl.dataset.id);
+        else cancelAttack();
         return;
       }
       if (pieceEl) { startDrag(e, pieceEl); return; }
@@ -785,7 +1020,8 @@
       showStatus('移動範囲（' + settings.moveRadius + 'マス）の外です。遠くへ置く場合はShiftを押しながら離すか、「移動制限なし」を入れてください', true);
       return;
     }
-    if (commitMove(d.id, t.x, t.y) === false) renderBoard();
+    suppressSlideIds[d.id] = true; // ドラッグで既に追従しているためスライド再生しない
+    if (commitMove(d.id, t.x, t.y) === false) { suppressSlideIds = {}; renderBoard(); }
   }
 
   /** 駒移動を1操作として記録する (ドラッグ／タップ移動 共通)。 */
@@ -1026,7 +1262,7 @@
 
   function onEditorChange(e) {
     var target = e.target;
-    if (!target || !target.id || target.id === 'ed-image-file') return;
+    if (!target || !target.id || target.id === 'ed-image-file' || target.id === 'ed-attack-dmg') return;
     var field = target.id;
     editSelected(function (p) {
       var m = /^ed-(hp|mp|san)-(cur|max)$/.exec(field);
@@ -1529,10 +1765,25 @@
       var sel = selectedPiece();
       if (isPL() && sel && isHiddenFromPL(sel)) ui.selectedId = null;
       renderAll();
+      // KPで操作した直後にPL表示へ切り替えたら、直近の更新をPL向けに再生する
+      // (秘匿駒の移動・数値・攻撃は applyFx 側で除外される)
+      if (isPL() && lastFx && Date.now() - lastFx.at < 15000) {
+        pendingFx = lastFx.fx;
+        pendingAttack = lastFx.attack;
+        applyFx();
+      }
       showStatus(isPL() ? 'PL表示: 閲覧専用です。隠蔽・マスク下・除外中の駒とログは表示されません'
         : 'KP表示: マスクは半透明で表示されます');
     });
     on('btn-unlock', 'click', unlockPlLock);
+    on('ed-attack', 'click', startAttack);
+    on('ed-attack-cancel', 'click', function () { cancelAttack(); });
+    on('anim-toggle', 'change', function (e) {
+      settings.animations = !!e.target.checked;
+      saveSettings();
+      renderTopbar();
+      showStatus(settings.animations ? 'アニメーション: オン（移動スライド・攻撃演出）' : 'アニメーション: オフ');
+    });
     on('btn-pl-link', 'click', makePlLink);
 
     var board = byId('board');
@@ -1606,6 +1857,7 @@
     byId('btn-reset-all').addEventListener('click', resetAll);
 
     document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && ui.attackFromId) { cancelAttack(); return; }
       if (!(e.ctrlKey || e.metaKey) || isTypingTarget(e.target)) return;
       var key = (e.key || '').toLowerCase();
       if (key === 'z' && !e.shiftKey) {
