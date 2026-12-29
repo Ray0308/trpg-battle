@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-1">
+  <meta name="app-version" content="20261230-2">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-1">
+  <link rel="stylesheet" href="style.css?v=20261230-2">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -234,24 +234,10 @@
         </div>
       </details>
 
-      <details class="panel kp-only">
-        <summary>スプレッドシート連携（試験）</summary>
-        <div class="panel-body">
-          <p class="note">GASウェブアプリ経由で戦闘状態を保存・読込します。設定方法は README を参照してください。</p>
-          <label class="block">GAS ウェブアプリURL<input type="url" id="gas-url" placeholder="https://script.google.com/macros/s/…/exec"></label>
-          <label class="block">戦闘ID<input type="text" id="gas-id" maxlength="64" placeholder="例: session01"></label>
-          <label class="block">共有キー（GAS のスクリプトプロパティ BATTLE_KEY と同じ値）<input type="password" id="gas-key" autocomplete="off"></label>
-          <div class="row-actions">
-            <button type="button" class="btn btn-sm" id="btn-gas-save">シートへ保存</button>
-            <button type="button" class="btn btn-sm" id="btn-gas-load">シートから読込</button>
-          </div>
-          <p class="note" id="gas-status"></p>
-        </div>
-      </details>
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-1"></script>
-  <script src="app.js?v=20261230-1"></script>
+  <script src="battle-core.js?v=20261230-2"></script>
+  <script src="app.js?v=20261230-2"></script>
 </body>
 </html>

@@ -41,19 +41,15 @@ test('外部 CDN・外部リソースに依存しない', () => {
   assert.doesNotMatch(appJs, /import\s|require\(/);
 });
 
-test('ページ側に GAS の実URL・スプレッドシートID・共有キーを埋め込まない', () => {
+test('スプレッドシート/GAS連携のUI・コードが残っていない', () => {
   for (const [name, text] of [['index.html', html], ['app.js', appJs]]) {
-    assert.doesNotMatch(text, /macros\/s\/[A-Za-z0-9_-]{10,}/, name);
-    assert.doesNotMatch(text, /script\.googleusercontent\.com/i, name);
-    assert.doesNotMatch(text, /docs\.google\.com\/spreadsheets/i, name);
-    assert.doesNotMatch(text, /AKfyc[A-Za-z0-9_-]+/, name);
+    assert.doesNotMatch(text, /gas-url|gas-id|gas-key|gas-status|btn-gas/i, name);
+    assert.doesNotMatch(text, /gasUrl|gasId|gasKey|gasSave|gasLoad|gasRequest/, name);
+    assert.doesNotMatch(text, /スプレッドシート連携|シートへ保存|シートから読込/, name);
+    assert.doesNotMatch(text, /script\.google\.com|docs\.google\.com\/spreadsheets/i, name);
   }
-  assert.match(appJs, /gasUrl: '', gasId: '', gasKey: ''/);
-  for (const id of ['gas-url', 'gas-id', 'gas-key']) {
-    const tag = html.match(new RegExp('<input[^>]*id="' + id + '"[^>]*>'));
-    assert.ok(tag, id);
-    assert.doesNotMatch(tag[0], /\svalue="[^"]+"/, id);
-  }
+  assert.equal(fs.existsSync(path.join(ROOT, 'gas')), false);
+  assert.equal(fs.existsSync(path.join(ROOT, 'tests', 'gas.test.js')), false);
 });
 
 test('app.js が参照する要素 ID がすべて index.html に存在し、ID が重複しない', () => {
@@ -114,7 +110,7 @@ test('射程・予告範囲はどちらも赤の点滅アニメーション (射
 });
 
 test('JS ファイルが構文エラーなくパースできる', () => {
-  for (const f of ['app.js', 'battle-core.js', path.join('gas', 'battle-state.gs')]) {
+  for (const f of ['app.js', 'battle-core.js']) {
     assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }), f);
   }
 });

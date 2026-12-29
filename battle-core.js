@@ -179,7 +179,7 @@
     return out;
   }
 
-  /** 外部 (localStorage / JSON ファイル / GAS) から来た状態を検証し、欠損を既定値で補う。 */
+  /** 外部 (localStorage / JSON ファイル) から来た状態を検証し、欠損を既定値で補う。 */
   function normalizeState(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
       throw new Error('戦闘データの形式が正しくありません');

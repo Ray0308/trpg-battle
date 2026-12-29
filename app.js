@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-1';
+  var APP_VERSION = '20261230-2';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var PIECE_IMAGE_SIZE = 160;
@@ -32,7 +32,7 @@
 
   var state = C.createDefaultState();
   var history = new C.History(30);
-  var settings = { viewMode: 'KP', gasUrl: '', gasId: '', gasKey: '', moveRadius: 5 };
+  var settings = { viewMode: 'KP', moveRadius: 5 };
   var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [] };
   var saveTimer = null;
   var statusTimer = null;
@@ -141,9 +141,7 @@
       if (s) {
         var parsed = JSON.parse(s);
         settings.viewMode = parsed.viewMode === 'PL' ? 'PL' : 'KP';
-        settings.gasUrl = typeof parsed.gasUrl === 'string' ? parsed.gasUrl : '';
-        settings.gasId = typeof parsed.gasId === 'string' ? parsed.gasId : '';
-        settings.gasKey = typeof parsed.gasKey === 'string' ? parsed.gasKey : '';
+        // 旧版の設定に残る連携用項目は読み捨てて無視する (次回保存時に消える)
         settings.moveRadius = C.toInt(parsed.moveRadius, 5, 1, 30);
       }
     } catch (e) { /* 壊れた設定は既定値で続行 */ }
@@ -451,9 +449,6 @@
     renderBoardSettings();
     var mr = byId('move-radius');
     if (mr) mr.value = settings.moveRadius;
-    byId('gas-url').value = settings.gasUrl;
-    byId('gas-id').value = settings.gasId;
-    byId('gas-key').value = settings.gasKey;
   }
 
   // ---------- 選択 ----------
@@ -1199,60 +1194,6 @@
     replaceState(fresh, '新しい戦闘を開始');
   }
 
-  // ---------- GAS 連携 ----------
-
-  function readGasForm() {
-    settings.gasUrl = byId('gas-url').value.trim();
-    settings.gasId = byId('gas-id').value.trim();
-    settings.gasKey = byId('gas-key').value;
-    saveSettings();
-    if (!/^https:\/\//i.test(settings.gasUrl)) throw new Error('GAS ウェブアプリURL（https://…/exec）を入力してください');
-    if (!/^[A-Za-z0-9_-]{1,64}$/.test(settings.gasId)) throw new Error('戦闘IDは半角英数字・_・- の64文字以内で入力してください');
-  }
-
-  function setGasStatus(msg) {
-    byId('gas-status').textContent = msg;
-  }
-
-  /** Content-Type を指定せず文字列を送る (text/plain 扱いでプリフライト不要) */
-  function gasRequest(body) {
-    return fetch(settings.gasUrl, { method: 'POST', body: JSON.stringify(body), redirect: 'follow' })
-      .then(function (res) {
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        return res.json();
-      })
-      .then(function (json) {
-        if (!json || json.ok !== true) {
-          var detail = json && json.error ? String(json.error) : '不明な応答';
-          if (json && typeof json.message === 'string' && json.message) detail += '（' + json.message + '）';
-          throw new Error(detail);
-        }
-        return json;
-      });
-  }
-
-  function gasSave() {
-    try { readGasForm(); } catch (err) { setGasStatus(err.message); return; }
-    setGasStatus('保存中…');
-    gasRequest({ action: 'save', id: settings.gasId, key: settings.gasKey, state: state })
-      .then(function (res) {
-        setGasStatus('保存しました（版 ' + res.revision + ' / ' + res.updatedAt + '）');
-      })
-      .catch(function (err) { setGasStatus('保存に失敗しました: ' + err.message); });
-  }
-
-  function gasLoad() {
-    try { readGasForm(); } catch (err) { setGasStatus(err.message); return; }
-    setGasStatus('読込中…');
-    gasRequest({ action: 'load', id: settings.gasId, key: settings.gasKey })
-      .then(function (res) {
-        var loaded = C.normalizeState(res.state);
-        replaceState(loaded, 'スプレッドシートから読込: ' + settings.gasId + '（版 ' + res.revision + '）');
-        setGasStatus('読み込みました（版 ' + res.revision + ' / ' + res.updatedAt + '）');
-      })
-      .catch(function (err) { setGasStatus('読込に失敗しました: ' + err.message); });
-  }
-
   // ---------- 初期化 ----------
 
   function isTypingTarget(t) {
@@ -1348,9 +1289,6 @@
     byId('cfg-bg-file').addEventListener('change', onBgFile);
     byId('btn-bg-clear').addEventListener('click', clearBg);
     byId('btn-reset-all').addEventListener('click', resetAll);
-
-    byId('btn-gas-save').addEventListener('click', gasSave);
-    byId('btn-gas-load').addEventListener('click', gasLoad);
 
     document.addEventListener('keydown', function (e) {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z') && !isTypingTarget(e.target)) {
