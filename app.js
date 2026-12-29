@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-8';
+  var APP_VERSION = '20261230-9';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -38,7 +38,7 @@
 
   var state = C.createDefaultState();
   var history = new C.History(100);
-  var settings = { viewMode: 'KP', moveRadius: 5, freeMove: false, plLockToken: null, kpCodeHash: null, animations: null };
+  var settings = { viewMode: 'KP', moveRadius: 3, freeMove: false, plLockToken: null, kpCodeHash: null, animations: null };
   var plLocked = false;
   var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [], attackFromId: null, zoom: 1, pinch: null };
   var pendingFx = null; // 次回描画後に再生する更新アニメーション (差分)
@@ -97,6 +97,33 @@
 
   function selectedPiece() {
     return ui.selectedId ? C.getPiece(state, ui.selectedId) : null;
+  }
+
+  // ---------- フェーズ制 ----------
+  function phase() { return C.phaseInfo(state); }
+  function phaseReasonText(reason) {
+    return {
+      'not-current': '今はその駒のターンではありません（行動中の駒だけが動けます）',
+      'not-move-phase': '今は行動フェーズです。移動はできません（「次のキャラへ」で進めてください）',
+      'no-move-points': '移動ポイントが残っていません',
+      'unreachable': '残りの移動ポイントではそこまで届きません（壁に遮られている場合もあります）',
+      'not-action-phase': '今は移動フェーズです。先に「移動を終える」を押してください',
+      'no-action-points': '行動ポイントが残っていません'
+    }[reason] || '今はその操作はできません';
+  }
+  /** フェーズ制でこの駒が今移動できる範囲 (残りポイント)。自由モードは従来の移動範囲。 */
+  function effectiveMoveRadius(piece) {
+    var info = phase();
+    if (info.mode === 'phase') return info.moveLeft;
+    return C.moveRadiusOf(state, piece, settings.moveRadius);
+  }
+  function canMoveNow(piece, to, shiftFree) {
+    var info = phase();
+    if (info.mode === 'phase') {
+      if (settings.freeMove || shiftFree) return C.canMoveTo(state, piece, to, 99, true) && !C.isWall(state, to.x, to.y);
+      return C.phaseMoveCheck(state, piece, to).ok;
+    }
+    return C.canMoveTo(state, piece, to, settings.moveRadius, shiftFree);
   }
 
 
@@ -272,6 +299,8 @@
   function startAttack() {
     var p = selectedPiece();
     if (!p || isPL()) return;
+    var chk = C.phaseActionCheck(state, p.id);
+    if (!chk.ok) { showStatus(phaseReasonText(chk.reason), true); return; }
     ui.attackFromId = p.id;
     renderBoard();
     renderEditor();
@@ -307,16 +336,21 @@
       } catch (err) { showStatus('ダメージ式エラー: ' + err.message, true); renderBoard(); renderEditor(); return; }
     }
     pendingAttack = { fromId: fromId, toId: targetId, damage: dmg };
+    var turnInfo = null;
     var done = commit(function () {
       var old = to.hp.cur;
       if (dmg > 0) to.hp.cur = C.toInt(old - dmg, old, C.LIMITS.minStat, C.LIMITS.maxStat);
       C.addLog(state, 'attack', '攻撃: ' + from.name + ' → ' + to.name +
         (dmg > 0 ? dmgDetail + '（HP ' + old + ' → ' + to.hp.cur + '）' : '（演出のみ）'));
+      var spent = C.spendActionPoint(state);
+      if (spent.turn) { turnInfo = spent.turn; logTurn(spent.turn); }
       return true;
     });
     if (done === false) { pendingAttack = null; renderBoard(); renderEditor(); return; }
     renderEditor();
-    showStatus('⚔ ' + from.name + ' → ' + to.name + (dmg > 0 ? '（' + dmg + 'ダメージ）' : ''));
+    showStatus('⚔ ' + from.name + ' → ' + to.name + (dmg > 0 ? '（' + dmg + 'ダメージ）' : '') +
+      (turnInfo ? '。次は ' + pieceName(C.currentActor(state)) + ' の移動フェーズです' : ''));
+    if (turnInfo) { var curA = C.currentActor(state); if (curA) selectPiece(curA.id); }
   }
 
   // ---------- 状態変更・保存 ----------
@@ -489,7 +523,7 @@
         var parsed = JSON.parse(s);
         settings.viewMode = parsed.viewMode === 'PL' ? 'PL' : 'KP';
         // 旧版の設定に残る連携用項目は読み捨てて無視する (次回保存時に消える)
-        settings.moveRadius = C.toInt(parsed.moveRadius, 5, 1, 30);
+        settings.moveRadius = C.toInt(parsed.moveRadius, 3, 1, 30);
         settings.freeMove = parsed.freeMove === true;
         settings.plLockToken = C.isLockToken(parsed.plLockToken) ? parsed.plLockToken : null;
         settings.kpCodeHash = C.isLockToken(parsed.kpCodeHash) ? parsed.kpCodeHash : null;
@@ -539,6 +573,7 @@
     byId('current-name').textContent = isPL() ? C.plVisibleName(state, cur) : pieceName(cur);
     byId('next-name').textContent = isPL() ? C.plVisibleName(state, next) : pieceName(next);
     byId('btn-next').disabled = C.countInTurn(state) === 0;
+    renderPhaseBar(cur);
     byId('btn-undo').disabled = !history.canUndo();
     var redoBtn = byId('btn-redo');
     if (redoBtn) redoBtn.disabled = !history.canRedo();
@@ -555,6 +590,45 @@
     if (badge) badge.hidden = !plLocked;
     var unlockBtn = byId('btn-unlock');
     if (unlockBtn) unlockBtn.hidden = !plLocked;
+  }
+
+  function renderPhaseBar(cur) {
+    var bar = byId('phase-bar');
+    if (!bar) return;
+    var info = phase();
+    var name = isPL() ? C.plVisibleName(state, cur) : pieceName(cur);
+    var title = byId('phase-title');
+    var detail = byId('phase-detail');
+    var btn = byId('btn-phase-advance');
+    var toggle = byId('phase-mode-toggle');
+    if (toggle) toggle.checked = info.mode === 'phase';
+    bar.classList.toggle('phase-free', info.mode !== 'phase');
+    bar.classList.toggle('phase-action', info.mode === 'phase' && info.stage === 'action');
+    if (info.mode !== 'phase') {
+      title.textContent = '自由操作モード';
+      detail.textContent = 'フェーズ制オフ: 誰でもいつでも移動・攻撃できます';
+      if (btn) btn.textContent = '次の行動者へ ▶';
+      byId('btn-next').textContent = '次の行動者へ ▶';
+      return;
+    }
+    if (!cur) {
+      title.textContent = '行動中の駒がいません';
+      detail.textContent = '駒を追加してください';
+      if (btn) btn.disabled = true;
+      return;
+    }
+    if (btn) btn.disabled = false;
+    if (info.stage === 'move') {
+      title.textContent = '① 移動フェーズ: ' + name;
+      detail.textContent = '移動ポイント残り ' + info.moveLeft + 'マス（' + '●'.repeat(info.moveLeft) + '○'.repeat(Math.max(0, info.moveMax - info.moveLeft)) + '）青緑のマスをタップ／ドラッグで移動';
+      if (btn) btn.textContent = '移動を終える → 行動フェーズへ';
+      byId('btn-next').textContent = '移動を終える ▶';
+    } else {
+      title.textContent = '② 行動フェーズ: ' + name;
+      detail.textContent = '行動ポイント残り ' + info.actionLeft + '回。攻撃（Aキー）・技能判定・状態付与を1回。何もしない場合はそのまま次へ';
+      if (btn) btn.textContent = '行動を終える → 次のキャラへ';
+      byId('btn-next').textContent = '次のキャラへ ▶';
+    }
   }
 
   function renderBoard() {
@@ -654,8 +728,10 @@
     if (!layer) return;
     var frag = document.createDocumentFragment();
     var p = selectedPiece();
-    if (!isPL() && activeTool() === 'move' && p && !isHiddenFromPL(p) && !ui.drag) {
-      C.reachableCells(state, p, C.moveRadiusOf(state, p, settings.moveRadius))
+    var info = phase();
+    var showRange = info.mode !== 'phase' || (p && p.id === info.actorId && info.stage === 'move');
+    if (!isPL() && activeTool() === 'move' && p && !isHiddenFromPL(p) && !ui.drag && showRange) {
+      C.reachableCells(state, p, effectiveMoveRadius(p))
         .forEach(function (c) {
           var div = el('div', 'cell move-range');
           placeCell(div, c.x, c.y);
@@ -832,7 +908,12 @@
       '　MP ' + p.mp.cur + '/' + p.mp.max + '　SAN ' + p.san.cur + '/' + p.san.max +
       (p.statuses && p.statuses.length ? '　' + p.statuses.map(function (st) { return C.statusIcon(st.name) + st.name; }).join(' ') : '');
     var atk = byId('qb-attack');
-    if (atk) atk.textContent = ui.attackFromId === p.id ? '⚔ 対象を選んでください' : '⚔ 攻撃';
+    if (atk) {
+      atk.textContent = ui.attackFromId === p.id ? '⚔ 対象を選んでください' : '⚔ 攻撃';
+      var chk = C.phaseActionCheck(state, p.id);
+      atk.disabled = !chk.ok && !ui.attackFromId;
+      atk.title = chk.ok ? 'この駒で攻撃 (Aキー)。押したあと対象の駒をクリック' : phaseReasonText(chk.reason);
+    }
     var act = byId('qb-active');
     if (act) act.disabled = !!p.excluded;
   }
@@ -844,7 +925,7 @@
     replaceState(C.createSampleState(), 'サンプル戦闘を読み込み');
     var first = C.currentActor(state);
     if (first) selectPiece(first.id);
-    showStatus('サンプル戦闘を読み込みました。駒をクリックして移動、Aキーで攻撃、Spaceで次の行動者へ');
+    showStatus('サンプル戦闘を読み込みました。①移動フェーズで3マスまで移動 →「移動を終える」→ ②行動フェーズで攻撃1回 → 次のキャラへ、の順です');
   }
 
   function renderEditor() {
@@ -991,10 +1072,11 @@
       // 選択中の駒があれば、移動範囲内のマスのタップでそのまま移動する
       var sel = selectedPiece();
       var cell = cellFromEvent(e);
-      if (sel && cell && !isHiddenFromPL(sel) &&
-          (settings.freeMove || C.canMoveTo(state, sel, cell, settings.moveRadius, false)) &&
-          !(cell.x === sel.x && cell.y === sel.y)) {
-        moveSelectedTo(cell);
+      if (sel && cell && !isHiddenFromPL(sel) && !(cell.x === sel.x && cell.y === sel.y)) {
+        if (settings.freeMove || canMoveNow(sel, cell, false)) moveSelectedTo(cell);
+        else if (phase().mode === 'phase' && sel.id === phase().actorId) {
+          showStatus(phaseReasonText(C.phaseMoveCheck(state, sel, cell).reason), true);
+        } else selectPiece(null);
       } else {
         selectPiece(null);
       }
@@ -1118,7 +1200,7 @@
     ind.hidden = false;
     var origin = C.getPiece(state, d.id);
     var outOfRange = origin && !settings.freeMove &&
-      !C.canMoveTo(state, origin, t, settings.moveRadius, !!e.shiftKey && !C.isWall(state, t.x, t.y));
+      !canMoveNow(origin, t, !!e.shiftKey && !C.isWall(state, t.x, t.y));
     ind.classList.toggle('out-range', !!outOfRange);
     var label = byId('drop-label');
     if (label) label.textContent = C.cellLabel(t.x, t.y);
@@ -1144,10 +1226,11 @@
     var t = dragTargetCell(d, e);
     var origin = C.getPiece(state, d.id);
     if (origin && !settings.freeMove &&
-        !C.canMoveTo(state, origin, t, settings.moveRadius, !!e.shiftKey && !C.isWall(state, t.x, t.y))) {
+        !canMoveNow(origin, t, !!e.shiftKey && !C.isWall(state, t.x, t.y))) {
       renderBoard();
       showStatus(C.isWall(state, t.x, t.y) ? '壁マスには置けません'
-        : '移動範囲（' + C.moveRadiusOf(state, origin, settings.moveRadius) + 'マス）の外、または壁に遮られています。遠くへ置く場合はShiftを押しながら離すか、「移動制限なし」を入れてください', true);
+        : (phase().mode === 'phase' ? phaseReasonText(C.phaseMoveCheck(state, origin, t).reason)
+          : '移動範囲（' + C.moveRadiusOf(state, origin, settings.moveRadius) + 'マス）の外、または壁に遮られています。遠くへ置く場合はShiftを押しながら離すか、「移動制限なし」を入れてください'), true);
       return;
     }
     suppressSlideIds[d.id] = true; // ドラッグで既に追従しているためスライド再生しない
@@ -1158,11 +1241,23 @@
   function commitMove(id, x, y) {
     return commit(function () {
       var p = C.getPiece(state, id);
+      var info = phase();
+      var cost = null;
+      if (info.mode === 'phase' && !settings.freeMove) {
+        var chk = C.phaseMoveCheck(state, p, { x: x, y: y });
+        if (!chk.ok) return false;
+        cost = chk.cost;
+      }
       var r = C.movePiece(state, id, x, y);
       if (!r) return false;
       var text = '移動: ' + p.name + ' ' + C.cellLabel(r.from.x, r.from.y) + ' → ' + C.cellLabel(r.to.x, r.to.y);
       var other = C.pieceAt(state, r.to.x, r.to.y, id);
       if (other) text += '（' + other.name + 'と同じマス）';
+      if (cost !== null) {
+        var spent = C.spendMovePoints(state, cost);
+        text += '（移動ポイント ' + cost + '消費、残り' + spent.moveLeft + '）';
+        if (spent.stage === 'action') text += ' → 行動フェーズ';
+      }
       C.addLog(state, 'move', text);
       return true;
     });
@@ -1172,7 +1267,9 @@
     var sel = selectedPiece();
     if (!sel) return;
     if (commitMove(sel.id, cell.x, cell.y) !== false) {
-      showStatus(sel.name + ' を ' + C.cellLabel(cell.x, cell.y) + ' へ移動しました');
+      var info = phase();
+      showStatus(sel.name + ' を ' + C.cellLabel(cell.x, cell.y) + ' へ移動しました' +
+        (info.mode === 'phase' ? (info.stage === 'action' ? '。移動ポイントを使い切りました。行動フェーズです' : '。移動ポイント残り' + info.moveLeft + 'マス') : ''));
     }
   }
 
@@ -1189,9 +1286,22 @@
 
   function nextTurn() {
     if (!state.order.length) return;
+    var info = phase();
+    var advanced = null;
     commit(function () {
-      logTurn(C.nextTurn(state));
+      var r = C.advancePhase(state);
+      advanced = r;
+      if (r.turn) logTurn(r.turn);
+      else C.addLog(state, 'turn', '移動フェーズ終了 → 行動フェーズ: ' + pieceName(C.currentActor(state)));
     });
+    if (advanced && advanced.turn) {
+      var cur = C.currentActor(state);
+      if (cur) selectPiece(cur.id);
+      showStatus('次は ' + pieceName(cur) + ' の移動フェーズです（移動ポイント' + phase().moveLeft + 'マス）');
+    } else if (advanced) {
+      showStatus('行動フェーズです。攻撃・技能判定・状態付与を1回、または「行動を終える」で次のキャラへ');
+    }
+    void info;
   }
 
   function newRound() {
@@ -1454,7 +1564,7 @@
           var mov = target.value === '' ? null : C.toInt(target.value, 5, 0, 30);
           if (mov === p.mov) return false;
           p.mov = mov;
-          C.addLog(state, 'stat', 'MOV変更: ' + p.name + ' ' + (mov === null ? '共通設定' : mov + 'マス'));
+          C.addLog(state, 'stat', 'MOV変更: ' + p.name + ' ' + (mov === null ? '既定3マス' : mov + 'マス'));
           return true;
         }
         case 'ed-size': {
@@ -1805,6 +1915,8 @@
 
   function skillCheck() {
     if (isPL()) return;
+    var chk = C.phaseActionCheck(state);
+    if (!chk.ok) { showStatus(phaseReasonText(chk.reason), true); return; }
     var skill = byId('skill-value') ? byId('skill-value').value : 50;
     var bonus = byId('skill-bonus') ? parseInt(byId('skill-bonus').value, 10) : 0;
     var r = C.rollSkillCheck(skill, bonus);
@@ -1816,7 +1928,17 @@
     box.className = 'dice-result ' + (r.success ? 'success' : 'fail');
     box.replaceChildren(el('span', 'total', String(r.value)),
       document.createTextNode('　' + (label ? label + '：' : '') + detail));
-    commit(function () { C.addLog(state, 'dice', '技能判定: ' + (label ? label + ' ' : '') + detail); });
+    var turnInfo = null;
+    commit(function () {
+      C.addLog(state, 'dice', '技能判定: ' + (label ? label + ' ' : '') + detail);
+      var spent = C.spendActionPoint(state);
+      if (spent.turn) { turnInfo = spent.turn; logTurn(spent.turn); }
+    });
+    if (turnInfo) {
+      var cur = C.currentActor(state);
+      if (cur) selectPiece(cur.id);
+      showStatus('技能判定を終えました。次は ' + pieceName(cur) + ' の移動フェーズです');
+    }
   }
 
   function exportLogJson() {
@@ -1924,6 +2046,16 @@
 
   function bind() {
     byId('btn-next').addEventListener('click', nextTurn);
+    on('btn-phase-advance', 'click', nextTurn);
+    on('phase-mode-toggle', 'change', function (e) {
+      commit(function () {
+        C.setPhaseMode(state, !!e.target.checked);
+        C.addLog(state, 'turn', e.target.checked ? 'フェーズ制オン（移動3マス→行動1回→次のキャラ）' : 'フェーズ制オフ（自由操作モード）');
+      });
+      var cur = C.currentActor(state);
+      if (cur) selectPiece(cur.id);
+      showStatus(e.target.checked ? 'フェーズ制オン: ①移動（3マス）→ ②行動（1回）→ 次のキャラ' : '自由操作モード: 誰でもいつでも移動・攻撃できます');
+    });
     byId('btn-undo').addEventListener('click', undo);
     on('btn-redo', 'click', redo);
     on('btn-backup-restore', 'click', restoreBackup);
@@ -1934,7 +2066,7 @@
     });
     on('btn-undo-float', 'click', undo);
     on('move-radius', 'change', function (e) {
-      settings.moveRadius = C.toInt(e.target.value, 5, 1, 30);
+      settings.moveRadius = C.toInt(e.target.value, 3, 1, 30);
       e.target.value = settings.moveRadius;
       saveSettings();
       renderMoveLayer();
@@ -2089,15 +2221,25 @@
     on('ed-status-add', 'click', function () {
       var name = byId('ed-status-name').value.trim().slice(0, 20);
       if (!name) { showStatus('状態名を入力してください', true); return; }
+      var chk = C.phaseActionCheck(state);
+      if (!chk.ok) { showStatus(phaseReasonText(chk.reason), true); return; }
       var roundsRaw = byId('ed-status-rounds').value;
       var rounds = roundsRaw === '' ? null : C.toInt(roundsRaw, 1, 1, 999);
+      var turnInfo = null;
       editSelected(function (p) {
         p.statuses = (p.statuses || []).filter(function (st) { return st.name !== name; });
         p.statuses.push({ name: name, rounds: rounds });
         C.addLog(state, 'stat', '状態付与: ' + p.name + '「' + name + '」' + (rounds ? '（' + rounds + 'ラウンド）' : ''));
+        var spent = C.spendActionPoint(state);
+        if (spent.turn) { turnInfo = spent.turn; logTurn(spent.turn); }
         return true;
       });
       byId('ed-status-name').value = ''; byId('ed-status-rounds').value = '';
+      if (turnInfo) {
+        var cur = C.currentActor(state);
+        if (cur) selectPiece(cur.id);
+        showStatus('状態を付けました。次は ' + pieceName(cur) + ' の移動フェーズです');
+      }
     });
     on('ed-status-list', 'click', function (e) {
       var btn = e.target.closest('button[data-status-index]');
@@ -2189,8 +2331,9 @@
         if (!p) return;
         var d = action.slice(5).split(',');
         var to = { x: p.x + parseInt(d[0], 10), y: p.y + parseInt(d[1], 10) };
-        if (C.canMoveTo(state, p, to, settings.moveRadius, settings.freeMove)) commitMove(p.id, to.x, to.y);
-        else showStatus('そこへは移動できません（壁・盤面外・移動範囲外）', true);
+        if (settings.freeMove || canMoveNow(p, to, false)) commitMove(p.id, to.x, to.y);
+        else showStatus(phase().mode === 'phase' ? phaseReasonText(C.phaseMoveCheck(state, p, to).reason)
+          : 'そこへは移動できません（壁・盤面外・移動範囲外）', true);
       }
     });
     window.addEventListener('beforeunload', saveLocal);

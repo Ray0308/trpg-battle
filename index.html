@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-8">
+  <meta name="app-version" content="20261230-9">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-8">
+  <link rel="stylesheet" href="style.css?v=20261230-9">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -16,7 +16,7 @@
       <span class="pill pill-next">次: <strong id="next-name">―</strong></span>
     </div>
     <div class="topbar-actions">
-      <button type="button" class="btn btn-primary kp-only" id="btn-next" title="現在の行動者を行動済みにして次へ (Space / Enter)">次の行動者へ ▶</button>
+      <button type="button" class="btn btn-primary kp-only" id="btn-next" title="フェーズを進める (Space / Enter)。移動→行動→次のキャラ">移動を終える ▶</button>
       <button type="button" class="btn btn-undo kp-only" id="btn-undo" title="直前の操作を取り消す (Ctrl+Z)">↶ 元に戻す</button>
       <button type="button" class="btn btn-undo kp-only" id="btn-redo" title="取り消した操作をやり直す (Ctrl+Shift+Z)">↷ やり直す</button>
       <button type="button" class="btn kp-only" id="btn-save-json" title="戦闘データをJSONファイルに書き出す">保存</button>
@@ -32,6 +32,15 @@
 
   <main class="layout">
     <section class="board-area" aria-label="盤面">
+      <div class="phase-bar" id="phase-bar" aria-live="polite">
+        <div class="phase-text">
+          <div class="phase-title" id="phase-title">① 移動フェーズ</div>
+          <div class="phase-detail" id="phase-detail">移動ポイント残り 3マス</div>
+          <div class="phase-cycle" aria-hidden="true"><span>① 移動（3マス）</span><span class="phase-arrow">→</span><span>② 行動（1回）</span><span class="phase-arrow">→</span><span>次のキャラ</span></div>
+        </div>
+        <button type="button" class="btn btn-primary btn-phase kp-only" id="btn-phase-advance" title="Space / Enter でも進めます">移動を終える → 行動フェーズへ</button>
+        <label class="inline phase-toggle kp-only" title="外すと従来の自由操作（誰でもいつでも移動・攻撃）になります"><input type="checkbox" id="phase-mode-toggle" checked> フェーズ制</label>
+      </div>
       <div class="toolbar kp-only" id="toolbar">
         <div class="tool-group" role="radiogroup" aria-label="操作モード">
           <label class="tool"><input type="radio" name="tool" value="move" checked><span>駒移動</span></label>
@@ -47,8 +56,8 @@
           <button type="button" class="btn btn-sm" id="btn-wall-clear">壁全消去</button>
         </div>
         <div class="tool-group">
-          <label class="inline">移動範囲 <input type="number" id="move-radius" min="1" max="30" value="5" class="num-sm"> マス</label>
-          <label class="inline" title="入れるとドラッグで移動範囲の外にも駒を置けます"><input type="checkbox" id="move-free"> 移動制限なし</label>
+          <label class="inline" title="フェーズ制オフ（自由操作）のときの移動範囲。フェーズ制では移動ポイント3マス（駒ごとMOVがあればその値）です">自由時の移動範囲 <input type="number" id="move-radius" min="1" max="30" value="3" class="num-sm"> マス</label>
+          <label class="inline" title="KPの修正用。入れるとフェーズ・ポイントを無視して駒を置けます"><input type="checkbox" id="move-free"> 移動制限なし（修正用）</label>
           <label class="inline"><input type="checkbox" id="range-show"> 射程表示</label>
           <label class="inline">半径 <input type="number" id="range-radius" min="0" max="60" value="3" class="num-sm"> マス</label>
           <select id="range-metric" aria-label="射程の数え方">
@@ -102,7 +111,7 @@
       </div>
       <div class="round-banner" id="round-banner" aria-hidden="true" hidden></div>
       <button type="button" class="btn btn-undo-float kp-only" id="btn-undo-float" title="直前の操作を取り消す" hidden>↶ 元に戻す</button>
-      <p class="hint kp-only" id="board-hint">駒をタップで選択すると移動範囲（青緑）が光ります。そのまま行き先マスをタップ、または駒をドラッグして離すと移動します（ドラッグも移動範囲内まで。範囲外へ置く場合はShiftを押しながら離すか「移動制限なし」を入れてください）。マスク・予告範囲はモードを切り替えてマスをクリック（ドラッグで連続塗り）。</p>
+      <p class="hint kp-only" id="board-hint">進め方は上のフェーズバー通りです。①移動フェーズ: 行動中の駒を、青緑に光るマスへタップ／ドラッグで合計3マスまで移動（1マスずつでも一気でも可、移動しなくても可）。②「移動を終える」を押す。③行動フェーズ: 攻撃・技能判定・状態付与を1回（何もしない場合は「行動を終える」）。④自動で次のキャラの移動フェーズへ。全員終わるとラウンドが進みます。</p>
     </section>
 
     <aside class="sidebar">
@@ -113,18 +122,22 @@
           <div class="row-actions kp-only">
             <button type="button" class="btn btn-primary" id="btn-sample" title="探索者と敵のサンプル盤面を読み込みます">サンプル戦闘を読み込む</button>
           </div>
-          <h3>基本の流れ</h3>
+          <h3>基本の流れ（フェーズ制）</h3>
+          <p class="guide-cycle"><strong>① 移動フェーズ</strong>（移動ポイント3マス）<br>↓「移動を終える」<br><strong>② 行動フェーズ</strong>（行動ポイント1回）<br>↓ 攻撃などを1回、または「行動を終える」<br><strong>次のキャラ</strong>の①へ。全員終わるとラウンドが進みます</p>
           <ul>
-            <li>駒をクリックで選択 → 移動範囲（青緑）が光ります。行き先マスをクリック、または駒をドラッグして移動します。</li>
-            <li>行動が終わったら右上の「次の行動者へ」か <kbd>Space</kbd> キー。全員終わるとラウンドが進みます。</li>
-            <li>間違えたら「元に戻す」（<kbd>Ctrl+Z</kbd>）でいつでも戻せます。</li>
+            <li>今どのフェーズかは盤面の上の大きなバーに出ます。まずそれを見てください。</li>
+            <li>①移動: 行動中の駒の周りに青緑のマスが光ります。行き先をクリック、または駒をドラッグ。合計3マスまでで、1マスずつでも一気でもOK。移動しない場合はそのまま「移動を終える」。</li>
+            <li>②行動: 攻撃・技能判定・状態付与のどれかを1回だけ。終わると自動で次のキャラへ進みます。何もしない場合は「行動を終える」。</li>
+            <li>フェーズを進めるのは上のボタンか <kbd>Space</kbd> キー。間違えたら「元に戻す」（<kbd>Ctrl+Z</kbd>）。</li>
+            <li>自由に直したいときはフェーズバーの「フェーズ制」を外すと、従来通り誰でもいつでも動かせます。</li>
           </ul>
           <h3>攻撃・数値</h3>
           <ul>
-            <li>駒を選んで盤面下の操作バーか <kbd>A</kbd> キーで攻撃開始 → 対象の駒をクリック。ダメージは右側「駒の編集」で数値か式（例 1D6+1）を入れておくと自動でHPが減ります。</li>
-            <li>HP・MP・SANは操作バーのボタンで増減できます。状態異常（毒など）は「状態」ボタンから。</li>
+            <li>行動フェーズで、行動中の駒を選んで盤面下の操作バーか <kbd>A</kbd> キーで攻撃開始 → 対象の駒をクリック。ダメージは右側「駒の編集」で数値か式（例 1D6+1）を入れておくと自動でHPが減ります。</li>
+            <li>技能判定は右側「ダイス」パネル、状態異常は操作バーの「状態」から。どちらも行動ポイント1回を使います。</li>
+            <li>HP・MP・SANの増減は修正用なので、いつでも操作バーからできます（ポイント消費なし）。</li>
           </ul>
-          <h3>PLに見せるとき</h3>
+<h3>PLに見せるとき</h3>
           <ul>
             <li>右上の「KP表示中」を押すとPL表示（閲覧専用）になります。隠蔽・マスク下の駒とログは見えません。</li>
             <li>画面共有中は、戻るときに確認（または解除コード）が出ます。PLにリンクを渡す場合は右側下部の「PL用リンク」を使ってください。</li>
@@ -135,8 +148,8 @@
           </ul>
           <h3>キーボード（PC）</h3>
           <ul>
-            <li><kbd>Space</kbd> / <kbd>Enter</kbd>：次の行動者へ　<kbd>A</kbd>：攻撃開始　<kbd>Esc</kbd>：中止・選択解除</li>
-            <li><kbd>←↑↓→</kbd>：選択中の駒を1マス移動　<kbd>Ctrl+Z</kbd>：元に戻す　<kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd>：やり直す</li>
+            <li><kbd>Space</kbd> / <kbd>Enter</kbd>：フェーズを進める（移動→行動→次のキャラ）　<kbd>A</kbd>：攻撃開始（行動フェーズのみ）　<kbd>Esc</kbd>：中止・選択解除</li>
+            <li><kbd>←↑↓→</kbd>：行動中の駒を1マス移動（移動フェーズのみ、1マスごとにポイント消費）　<kbd>Ctrl+Z</kbd>：元に戻す　<kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd>：やり直す</li>
             <li>入力欄に文字を打っている間はショートカットは働きません。</li>
           </ul>
         </div>
@@ -248,7 +261,7 @@
               <label class="inline"><input type="checkbox" id="ed-acted"> 行動済み</label>
             </div>
             <div class="form-grid">
-              <label>MOV（空欄=共通設定）<input type="number" id="ed-mov" min="0" max="30" placeholder="共通"></label>
+              <label>MOV＝移動ポイント（空欄=既定3）<input type="number" id="ed-mov" min="0" max="30" placeholder="共通"></label>
               <label>大きさ（マス）
                 <select id="ed-size"><option value="1">1×1</option><option value="2">2×2</option><option value="3">3×3</option><option value="4">4×4</option></select>
               </label>
@@ -399,7 +412,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-8"></script>
-  <script src="app.js?v=20261230-8"></script>
+  <script src="battle-core.js?v=20261230-9"></script>
+  <script src="app.js?v=20261230-9"></script>
 </body>
 </html>

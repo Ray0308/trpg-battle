@@ -531,6 +531,7 @@ test('normalizeState: 不正値を補正し、欠けた行動順を補う', () =
 test('normalizeState: エクスポート形式 (format ラッパー) を受け付け、往復で同一になる', () => {
   const s = stateWith([{ name: '探索者', dex: 70, image: 'assets/a.png', memo: 'メモ' }]);
   C.setCellFlag(s.masks, 2, 3, true);
+  C.resetPhase(s);
   C.addLog(s, 'dice', 'ダイス: 1D100 → [42] = 42', 1000);
   const wrapped = JSON.parse(JSON.stringify({ format: 'trpg-battle', version: 1, state: s }));
   assert.deepEqual(C.normalizeState(wrapped), JSON.parse(JSON.stringify(s)));
@@ -927,4 +928,70 @@ test('adjustStat: クイック増減と上限下限', () => {
   assert.equal(C.adjustStat(p, 'hp', 0), null);
   assert.equal(C.adjustStat(p, 'dex', -1), null);
   assert.equal(p.hp.cur, 10);
+});
+
+test('フェーズ制: 移動3→行動1→次のキャラのサイクル', () => {
+  const s = C.createSampleState();
+  let info = C.phaseInfo(s);
+  assert.equal(info.mode, 'phase');
+  assert.equal(info.stage, 'move');
+  assert.equal(info.moveLeft, 3);
+  assert.equal(info.actionLeft, 1);
+  const cur = C.currentActor(s);
+  assert.equal(cur.name, '探索者A'); // サンプルは探索者から始まる
+  // 行動フェーズ前は攻撃不可、他の駒は移動不可
+  assert.equal(C.phaseActionCheck(s, cur.id).ok, false);
+  const other = s.pieces.find(p => p.id !== cur.id);
+  assert.equal(C.phaseMoveCheck(s, other, { x: other.x + 1, y: other.y }).reason, 'not-current');
+  // 2マス移動→残り1、さらに1マスで自動的に行動フェーズへ
+  const chk = C.phaseMoveCheck(s, cur, { x: cur.x + 2, y: cur.y });
+  assert.equal(chk.ok, true); assert.equal(chk.cost, 2);
+  C.movePiece(s, cur.id, cur.x + 2, cur.y);
+  assert.deepEqual(C.spendMovePoints(s, chk.cost), { ok: true, stage: 'move', moveLeft: 1 });
+  assert.equal(C.phaseMoveCheck(s, cur, { x: cur.x + 2, y: cur.y }).ok, false); // 残り1では届かない
+  const chk2 = C.phaseMoveCheck(s, cur, { x: cur.x + 1, y: cur.y });
+  assert.equal(chk2.cost, 1);
+  C.movePiece(s, cur.id, cur.x + 1, cur.y);
+  assert.equal(C.spendMovePoints(s, 1).stage, 'action');
+  // 行動フェーズでは移動不可、行動は1回で次のキャラへ
+  assert.equal(C.phaseMoveCheck(s, cur, { x: cur.x, y: cur.y + 1 }).reason, 'not-move-phase');
+  assert.equal(C.phaseActionCheck(s, cur.id).ok, true);
+  const spent = C.spendActionPoint(s);
+  assert.equal(spent.ok, true);
+  assert.ok(spent.turn);
+  info = C.phaseInfo(s);
+  assert.equal(info.stage, 'move');
+  assert.equal(info.moveLeft, 3);
+  assert.notEqual(C.currentActor(s).id, cur.id);
+});
+
+test('フェーズ制: 移動を終える/行動を終える、全員終わるとラウンド更新、MOV尊重', () => {
+  const s = stateWith([{ name: 'A', dex: 60, mov: 2 }, { name: 'B', dex: 50 }]);
+  C.resetPhase(s);
+  assert.equal(C.phaseInfo(s).moveLeft, 2); // 駒ごとMOV
+  assert.equal(C.advancePhase(s).stage, 'action'); // 移動せず終える
+  const r = C.advancePhase(s); // 行動せず終える→次のキャラ
+  assert.ok(r.turn); assert.equal(C.currentActor(s).name, 'B');
+  assert.equal(C.phaseInfo(s).moveLeft, 3); // 既定3
+  C.advancePhase(s); C.advancePhase(s);
+  assert.equal(s.round, 2);
+  assert.equal(C.currentActor(s).name, 'A');
+  assert.equal(C.phaseInfo(s).stage, 'move');
+});
+
+test('フェーズ制: 自由モードでは制限なし、壁は移動コストに効く', () => {
+  const s = stateWith([{ name: 'A', dex: 60, x: 1, y: 1 }]);
+  s.walls = ['2,1', '2,0', '2,2'];
+  C.resetPhase(s);
+  const a = C.currentActor(s);
+  assert.equal(C.phaseMoveCheck(s, a, { x: 3, y: 1 }).ok, false); // 壁の向こうは3マスで届かない
+  C.setPhaseMode(s, false);
+  assert.equal(C.phaseInfo(s).mode, 'free');
+  assert.equal(C.phaseMoveCheck(s, a, { x: 3, y: 1 }).ok, true);
+  assert.equal(C.phaseActionCheck(s, a.id).ok, true);
+  assert.equal(C.spendActionPoint(s).turn, null); // 自由モードでは自動で進まない
+  // 旧データ（phaseなし）はフェーズ制で正規化される
+  const old = C.normalizeState({ pieces: [{ name: 'X' }], order: [] });
+  assert.equal(old.phase.mode, 'phase');
+  assert.equal(old.phase.moveLeft, 3);
 });

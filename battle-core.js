@@ -180,6 +180,7 @@
       warnings: [],
       walls: [],
       downSkip: true,
+      phase: { mode: 'phase', stage: 'move', moveLeft: 3, actionLeft: 1, actorId: null },
       range: { show: false, radius: 3, metric: 'chebyshev' },
       log: []
     };
@@ -258,6 +259,8 @@
     state.warnings = normalizeCellList(raw.warnings, state.board);
     state.walls = normalizeCellList(raw.walls, state.board);
     state.downSkip = raw.downSkip !== false;
+    state.phase = normalizePhase(raw.phase);
+    syncPhaseActor(state, false);
 
     var r = raw.range && typeof raw.range === 'object' ? raw.range : {};
     state.range = {
@@ -428,6 +431,116 @@
     state.currentIndex = Math.max(0, findInTurnIndex(state, from, true));
   }
 
+
+  // ---------- フェーズ制ターン (移動3マス → 行動1回 → 次のキャラ) ----------
+  var BASE_MOVE_POINTS = 3;
+  var BASE_ACTION_POINTS = 1;
+  function normalizePhase(raw) {
+    var ph = raw && typeof raw === 'object' ? raw : {};
+    return {
+      mode: ph.mode === 'free' ? 'free' : 'phase',
+      stage: ph.stage === 'action' ? 'action' : 'move',
+      moveLeft: toInt(ph.moveLeft, BASE_MOVE_POINTS, 0, 30),
+      actionLeft: toInt(ph.actionLeft, BASE_ACTION_POINTS, 0, 9),
+      actorId: typeof ph.actorId === 'string' ? ph.actorId : null
+    };
+  }
+  function movePointsOf(piece) {
+    return (piece && piece.mov !== null && piece.mov !== undefined) ? piece.mov : BASE_MOVE_POINTS;
+  }
+  /** 現在の行動者に合わせてフェーズを初期化する。行動者が変わっていたら移動フェーズから。 */
+  function resetPhase(state) {
+    var cur = currentActor(state);
+    state.phase = normalizePhase(state.phase);
+    state.phase.stage = 'move';
+    state.phase.moveLeft = cur ? movePointsOf(cur) : BASE_MOVE_POINTS;
+    state.phase.actionLeft = BASE_ACTION_POINTS;
+    state.phase.actorId = cur ? cur.id : null;
+    return state.phase;
+  }
+  function syncPhaseActor(state, force) {
+    state.phase = normalizePhase(state.phase);
+    var cur = currentActor(state);
+    var curId = cur ? cur.id : null;
+    if (force || state.phase.actorId !== curId) resetPhase(state);
+    return state.phase;
+  }
+  function phaseInfo(state) {
+    syncPhaseActor(state, false);
+    var cur = currentActor(state);
+    return {
+      mode: state.phase.mode, stage: state.phase.stage,
+      moveLeft: state.phase.moveLeft, actionLeft: state.phase.actionLeft,
+      actorId: cur ? cur.id : null, actor: cur,
+      moveMax: cur ? movePointsOf(cur) : BASE_MOVE_POINTS
+    };
+  }
+  function isPhaseMode(state) { return normalizePhase(state.phase).mode === 'phase'; }
+  function setPhaseMode(state, on) {
+    state.phase = normalizePhase(state.phase);
+    state.phase.mode = on ? 'phase' : 'free';
+    resetPhase(state);
+    return state.phase;
+  }
+  /** 移動コスト (壁を避けた歩数)。到達不可・現在地は null。 */
+  function moveCost(state, piece, to, radius) {
+    if (!piece || !to || (to.x === piece.x && to.y === piece.y)) return null;
+    var hit = reachableCells(state, piece, radius).filter(function (c) { return c.x === to.x && c.y === to.y; })[0];
+    return hit ? hit.d : null;
+  }
+  /** フェーズ制で移動できるか。戻り値 {ok, cost, reason} */
+  function phaseMoveCheck(state, piece, to) {
+    var info = phaseInfo(state);
+    if (info.mode !== 'phase') return { ok: true, cost: null };
+    if (!piece || piece.id !== info.actorId) return { ok: false, reason: 'not-current' };
+    if (info.stage !== 'move') return { ok: false, reason: 'not-move-phase' };
+    if (info.moveLeft <= 0) return { ok: false, reason: 'no-move-points' };
+    var cost = moveCost(state, piece, to, info.moveLeft);
+    if (cost === null) return { ok: false, reason: 'unreachable' };
+    return { ok: true, cost: cost };
+  }
+  /** 移動ポイントを消費する。0になったら自動で行動フェーズへ。 */
+  function spendMovePoints(state, cost) {
+    var info = phaseInfo(state);
+    if (info.mode !== 'phase') return { ok: true, stage: info.stage, moveLeft: info.moveLeft };
+    if (info.stage !== 'move' || !(cost > 0) || cost > info.moveLeft) return { ok: false, stage: info.stage, moveLeft: info.moveLeft };
+    state.phase.moveLeft -= cost;
+    if (state.phase.moveLeft <= 0) { state.phase.moveLeft = 0; state.phase.stage = 'action'; }
+    return { ok: true, stage: state.phase.stage, moveLeft: state.phase.moveLeft };
+  }
+  /** 行動フェーズで行動できるか (攻撃・技能判定・状態付与)。actorId 指定時は行動中本人かも見る。 */
+  function phaseActionCheck(state, actorId) {
+    var info = phaseInfo(state);
+    if (info.mode !== 'phase') return { ok: true };
+    if (actorId && actorId !== info.actorId) return { ok: false, reason: 'not-current' };
+    if (info.stage !== 'action') return { ok: false, reason: 'not-action-phase' };
+    if (info.actionLeft <= 0) return { ok: false, reason: 'no-action-points' };
+    return { ok: true };
+  }
+  /**
+   * フェーズを進める。移動→行動、行動→次のキャラ (全員終わればラウンド更新)。
+   * 戻り値 {stage, turn} turn は次のキャラへ進んだ場合の nextTurn 結果。
+   */
+  function advancePhase(state) {
+    var info = phaseInfo(state);
+    if (info.mode !== 'phase') return { stage: info.stage, turn: nextTurn(state) };
+    if (info.stage === 'move') {
+      state.phase.stage = 'action';
+      return { stage: 'action', turn: null };
+    }
+    var turn = nextTurn(state);
+    return { stage: state.phase.stage, turn: turn };
+  }
+  /** 行動ポイントを1消費して次のキャラへ進む。 */
+  function spendActionPoint(state) {
+    var check = phaseActionCheck(state);
+    if (!check.ok) return { ok: false, reason: check.reason, turn: null };
+    if (!isPhaseMode(state)) return { ok: true, turn: null };
+    state.phase.actionLeft -= 1;
+    var turn = nextTurn(state);
+    return { ok: true, turn: turn };
+  }
+
   /** ラウンド更新で状態の残りラウンドを減らし、切れたものを返す [{pieceId,name}]。 */
   function tickStatuses(state) {
     var expired = [];
@@ -447,6 +560,7 @@
     state.pieces.forEach(function (p) { p.acted = false; });
     state.currentIndex = firstInTurnIndex(state);
     state.activePinned = false;
+    resetPhase(state);
   }
 
   /**
@@ -459,15 +573,18 @@
       var nextIdx = state.activePinned ? findInTurnIndex(state, from, true) : -1;
       if (state.activePinned && nextIdx < 0) state.activePinned = false;
       state.currentIndex = nextIdx >= 0 ? nextIdx : firstInTurnIndex(state);
+      syncPhaseActor(state, false);
       return false;
     }
     var idx = findInTurnIndex(state, from, false);
     if (idx >= 0) {
       state.currentIndex = idx;
+      syncPhaseActor(state, false);
       return false;
     }
     if (findInTurnIndex(state, 0, false) < 0) {
       state.currentIndex = 0;
+      syncPhaseActor(state, false);
       return false;
     }
     beginRound(state);
@@ -575,7 +692,7 @@
     var idx = findInTurnIndex(state, state.currentIndex + 1, false);
     var newRound = idx < 0;
     if (newRound) beginRound(state);
-    else state.currentIndex = idx;
+    else { state.currentIndex = idx; resetPhase(state); }
     return {
       fromId: from ? from.id : null,
       toId: state.order[state.currentIndex],
@@ -605,6 +722,7 @@
       var cur = currentId(state);
       restoreCurrent(state, cur);
     }
+    syncPhaseActor(state, false);
     return true;
   }
 
@@ -614,6 +732,7 @@
     if (idx < 0 || !isInTurn(state, id)) return false;
     state.currentIndex = idx;
     state.activePinned = true;
+    resetPhase(state);
     return true;
   }
 
@@ -1126,8 +1245,9 @@
     addPiece(st, { name: '案内人', faction: 'NPC', dex: 55, x: 2, y: 5, hp: { cur: 9, max: 9 }, mp: { cur: 8, max: 8 }, san: { cur: 40, max: 50 } });
     addPiece(st, { name: '狂信者', faction: '敵', dex: 65, x: 8, y: 4, hp: { cur: 10, max: 10 }, mp: { cur: 6, max: 6 }, san: { cur: 0, max: 40 } });
     addPiece(st, { name: '深きもの', faction: '敵', dex: 50, x: 9, y: 6, size: 2, hp: { cur: 18, max: 18 }, mp: { cur: 5, max: 5 }, san: { cur: 0, max: 30 } });
-    addPiece(st, { name: '待ち伏せ', faction: '敵', dex: 80, x: 10, y: 1, hidden: true, hp: { cur: 8, max: 8 }, mp: { cur: 4, max: 4 }, san: { cur: 0, max: 30 }, memo: '隠蔽の例: PL表示では見えません' });
+    addPiece(st, { name: '待ち伏せ', faction: '敵', dex: 45, x: 10, y: 1, hidden: true, hp: { cur: 8, max: 8 }, mp: { cur: 4, max: 4 }, san: { cur: 0, max: 30 }, memo: '隠蔽の例: PL表示では見えません' });
     st.currentIndex = firstInTurnIndex(st);
+    resetPhase(st);
     addLog(st, 'info', 'サンプル戦闘を読み込みました（壁・マスク・予告範囲・毒2R・隠蔽の例入り）');
     return st;
   }
@@ -1239,6 +1359,20 @@
     rollSkillCheck: rollSkillCheck,
     mergeImportedPiece: mergeImportedPiece,
     createSampleState: createSampleState,
+    BASE_MOVE_POINTS: BASE_MOVE_POINTS,
+    BASE_ACTION_POINTS: BASE_ACTION_POINTS,
+    normalizePhase: normalizePhase,
+    movePointsOf: movePointsOf,
+    resetPhase: resetPhase,
+    phaseInfo: phaseInfo,
+    isPhaseMode: isPhaseMode,
+    setPhaseMode: setPhaseMode,
+    moveCost: moveCost,
+    phaseMoveCheck: phaseMoveCheck,
+    spendMovePoints: spendMovePoints,
+    phaseActionCheck: phaseActionCheck,
+    advancePhase: advancePhase,
+    spendActionPoint: spendActionPoint,
     shortcutAction: shortcutAction,
     adjustStat: adjustStat,
     History: History

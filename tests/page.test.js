@@ -151,7 +151,7 @@ test('秘匿: 隠蔽駒はPLの盤面・行動順・上部バーに出ない', (
 
 test('ドラッグ移動も移動範囲内まで（Shift／移動制限なしが逃げ道）', () => {
   assert.match(html, /id="move-free"/);
-  assert.match(appJs, /!C\.canMoveTo\(state, origin, t, settings\.moveRadius/);
+  assert.match(appJs, /!canMoveNow\(origin, t,/);
   assert.match(appJs, /settings\.freeMove/);
   assert.match(appJs, /e\.shiftKey/);
   assert.match(css, /\.drop-indicator\.out-range \{/);
@@ -283,4 +283,22 @@ test('使用感向上: ガイド・サンプル・クイックバー・ショー
   assert.ok(appJs.includes('C.shortcutAction'));
   assert.ok(appJs.includes('isTyping: isTypingTarget(e.target)'));
   assert.ok(appJs.includes('renderQuickBar'));
+});
+
+test('フェーズ制: フェーズバー・進行ボタン・ガイドのサイクル表示', () => {
+  for (const id of ['phase-bar', 'phase-title', 'phase-detail', 'btn-phase-advance', 'phase-mode-toggle']) {
+    assert.ok(html.includes('id="' + id + '"'), id);
+  }
+  assert.ok(html.includes('① 移動フェーズ') || html.includes('移動フェーズ'));
+  assert.ok(html.includes('移動を終える'));
+  assert.ok(html.includes('行動を終える'));
+  assert.ok(html.includes('基本の流れ（フェーズ制）'));
+  assert.ok(appJs.includes('C.advancePhase(state)'));
+  assert.ok(appJs.includes('C.phaseMoveCheck'));
+  assert.ok(appJs.includes('C.spendActionPoint(state)'));
+  assert.ok(appJs.includes('renderPhaseBar'));
+  // PLではフェーズは見えるが進行ボタン・トグルは出ない
+  assert.ok(/class="btn btn-primary btn-phase kp-only"/.test(html));
+  assert.ok(css.includes('body.mode-pl .phase-bar .kp-only'));
+  assert.ok(css.includes('.phase-bar'));
 });
