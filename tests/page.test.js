@@ -118,3 +118,14 @@ test('JS ファイルが構文エラーなくパースできる', () => {
     assert.doesNotThrow(() => new vm.Script(read(f), { filename: f }), f);
   }
 });
+
+test('移動UX: 移動範囲レイヤー・タップ移動・フローティングUndoの導線がある', () => {
+  assert.match(html, /id="move-layer"/);
+  assert.match(html, /id="move-radius"/);
+  assert.match(html, /id="btn-undo-float"/);
+  assert.match(appJs, /function renderMoveLayer\(\)/);
+  assert.match(appJs, /function moveSelectedTo\(cell\)/);
+  assert.match(appJs, /btn-undo-float/);
+  assert.match(css, /\.cell\.move-range\s*\{/);
+  assert.match(css, /@media \(pointer: coarse\)/);
+});

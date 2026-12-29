@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261224-2';
+  var APP_VERSION = '20261230-1';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var PIECE_IMAGE_SIZE = 160;
@@ -32,7 +32,7 @@
 
   var state = C.createDefaultState();
   var history = new C.History(30);
-  var settings = { viewMode: 'KP', gasUrl: '', gasId: '', gasKey: '' };
+  var settings = { viewMode: 'KP', gasUrl: '', gasId: '', gasKey: '', moveRadius: 5 };
   var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [] };
   var saveTimer = null;
   var statusTimer = null;
@@ -144,6 +144,7 @@
         settings.gasUrl = typeof parsed.gasUrl === 'string' ? parsed.gasUrl : '';
         settings.gasId = typeof parsed.gasId === 'string' ? parsed.gasId : '';
         settings.gasKey = typeof parsed.gasKey === 'string' ? parsed.gasKey : '';
+        settings.moveRadius = C.toInt(parsed.moveRadius, 5, 1, 30);
       }
     } catch (e) { /* 壊れた設定は既定値で続行 */ }
     try {
@@ -180,6 +181,8 @@
     byId('next-name').textContent = pieceName(next);
     byId('btn-next').disabled = C.countInTurn(state) === 0;
     byId('btn-undo').disabled = !history.canUndo();
+    var undoFloat = byId('btn-undo-float');
+    if (undoFloat) undoFloat.hidden = !history.canUndo();
     document.body.classList.toggle('mode-pl', isPL());
     document.body.classList.toggle('mode-kp', !isPL());
     byId('btn-view-toggle').textContent = isPL() ? 'PL表示中' : 'KP表示中';
@@ -202,6 +205,7 @@
       bg.removeAttribute('src');
     }
 
+    renderMoveLayer();
     renderRangeLayer();
     renderPieces();
     renderCellLayer('warn-layer', state.warnings, 'warn');
@@ -241,6 +245,26 @@
         .forEach(function (c) {
           var div = el('div', 'cell range');
           placeCell(div, c.x, c.y);
+          frag.appendChild(div);
+        });
+    }
+    layer.replaceChildren(frag);
+  }
+
+  /** 選択中の駒の移動可能範囲 (駒移動モードのみ)。タップ移動の行き先候補を光らせる。 */
+  function renderMoveLayer() {
+    var layer = byId('move-layer');
+    if (!layer) return;
+    var frag = document.createDocumentFragment();
+    var p = selectedPiece();
+    if (activeTool() === 'move' && p && !isHiddenFromPL(p) && !ui.drag) {
+      C.cellsInRange(p.x, p.y, settings.moveRadius, state.board.cols, state.board.rows, 'chebyshev')
+        .forEach(function (c) {
+          if (c.x === p.x && c.y === p.y) return;
+          var div = el('div', 'cell move-range');
+          placeCell(div, c.x, c.y);
+          var d = Math.max(Math.abs(c.x - p.x), Math.abs(c.y - p.y));
+          div.appendChild(el('span', 'move-dist', String(d)));
           frag.appendChild(div);
         });
     }
@@ -334,6 +358,7 @@
       li.dataset.id = p.id;
       li.appendChild(el('span', 'ord-no', p.excluded ? '除' : String(++turnNo)));
       var main = el('span', 'ord-main');
+      if (cur && cur.id === p.id) main.appendChild(el('span', 'ord-current-badge', '▶ 行動中'));
       main.appendChild(el('span', 'ord-name', p.name + (p.hidden ? '（隠蔽）' : '') + (p.casting ? '（詠唱）' : '')));
       if (p.excluded) main.appendChild(el('span', 'ord-flag', '除外中（順送りで飛ばす）'));
       main.appendChild(el('span', 'ord-stats',
@@ -424,6 +449,8 @@
 
   function renderSettingsForm() {
     renderBoardSettings();
+    var mr = byId('move-radius');
+    if (mr) mr.value = settings.moveRadius;
     byId('gas-url').value = settings.gasUrl;
     byId('gas-id').value = settings.gasId;
     byId('gas-key').value = settings.gasKey;
@@ -431,11 +458,19 @@
 
   // ---------- 選択 ----------
 
-  function selectPiece(id) {
+  function selectPiece(id, fromOrder) {
     ui.selectedId = id && C.getPiece(state, id) ? id : null;
     renderBoard();
     renderOrder();
     renderEditor();
+    if (!ui.selectedId) return;
+    // 選択連動: 相手側が見える位置まで寄せる (盤面選択→行動順、行動順選択→盤面)
+    var target = fromOrder
+      ? byId('piece-layer').querySelector('.piece[data-id="' + ui.selectedId + '"]')
+      : byId('order-list').querySelector('.order-item[data-id="' + ui.selectedId + '"]');
+    if (target && target.scrollIntoView) {
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+    }
   }
 
   // ---------- 盤面ポインタ操作 ----------
@@ -455,8 +490,17 @@
     var pieceEl = e.target.closest ? e.target.closest('.piece') : null;
 
     if (tool === 'move') {
-      if (pieceEl) startDrag(e, pieceEl);
-      else selectPiece(null);
+      if (pieceEl) { startDrag(e, pieceEl); return; }
+      // 選択中の駒があれば、移動範囲内のマスのタップでそのまま移動する
+      var sel = selectedPiece();
+      var cell = cellFromEvent(e);
+      if (sel && cell && !isHiddenFromPL(sel) &&
+          Math.max(Math.abs(cell.x - sel.x), Math.abs(cell.y - sel.y)) <= settings.moveRadius &&
+          !(cell.x === sel.x && cell.y === sel.y)) {
+        moveSelectedTo(cell);
+      } else {
+        selectPiece(null);
+      }
       return;
     }
 
@@ -511,6 +555,7 @@
       ui.selectedId = id;
       renderOrder();
       renderEditor();
+      renderMoveLayer();
       renderRangeLayer();
       byId('piece-layer').querySelectorAll('.piece').forEach(function (n) {
         n.classList.toggle('selected', n.dataset.id === id);
@@ -524,10 +569,14 @@
       startY: e.clientY,
       originLeft: p.x * state.board.cellSize,
       originTop: p.y * state.board.cellSize,
-      moved: false
+      moved: false,
+      touch: e.pointerType === 'touch',
+      snapX: p.x,
+      snapY: p.y
     };
     pieceEl.setPointerCapture(e.pointerId);
     pieceEl.classList.add('dragging');
+    renderMoveLayer();
     pieceEl.addEventListener('pointermove', onDragMove);
     pieceEl.addEventListener('pointerup', onDragEnd);
     pieceEl.addEventListener('pointercancel', onDragEnd);
@@ -548,14 +597,22 @@
   function onDragMove(e) {
     var d = ui.drag;
     if (!d || e.pointerId !== d.pointerId) return;
-    if (Math.abs(e.clientX - d.startX) + Math.abs(e.clientY - d.startY) > 3) d.moved = true;
+    if (Math.hypot(e.clientX - d.startX, e.clientY - d.startY) > 6) d.moved = true;
     if (!d.moved) return;
     var t = dragTargetCell(d, e);
+    // タッチでは指で駒が隠れないよう少し上に浮かせて追従させる
+    var lift = d.touch ? state.board.cellSize * 0.7 : 0;
     d.el.style.left = t.left + 'px';
-    d.el.style.top = t.top + 'px';
+    d.el.style.top = (t.top - lift) + 'px';
     var ind = byId('drop-indicator');
     placeCell(ind, t.x, t.y);
     ind.hidden = false;
+    var label = byId('drop-label');
+    if (label) label.textContent = C.cellLabel(t.x, t.y);
+    if ((t.x !== d.snapX || t.y !== d.snapY)) {
+      d.snapX = t.x; d.snapY = t.y;
+      if (navigator.vibrate) navigator.vibrate(8);
+    }
   }
 
   function onDragEnd(e) {
@@ -572,17 +629,29 @@
       return;
     }
     var t = dragTargetCell(d, e);
-    var moved = commit(function () {
-      var p = C.getPiece(state, d.id);
-      var r = C.movePiece(state, d.id, t.x, t.y);
+    if (commitMove(d.id, t.x, t.y) === false) renderBoard();
+  }
+
+  /** 駒移動を1操作として記録する (ドラッグ／タップ移動 共通)。 */
+  function commitMove(id, x, y) {
+    return commit(function () {
+      var p = C.getPiece(state, id);
+      var r = C.movePiece(state, id, x, y);
       if (!r) return false;
       var text = '移動: ' + p.name + ' ' + C.cellLabel(r.from.x, r.from.y) + ' → ' + C.cellLabel(r.to.x, r.to.y);
-      var other = C.pieceAt(state, r.to.x, r.to.y, d.id);
+      var other = C.pieceAt(state, r.to.x, r.to.y, id);
       if (other) text += '（' + other.name + 'と同じマス）';
       C.addLog(state, 'move', text);
       return true;
     });
-    if (moved === false) renderBoard();
+  }
+
+  function moveSelectedTo(cell) {
+    var sel = selectedPiece();
+    if (!sel) return;
+    if (commitMove(sel.id, cell.x, cell.y) !== false) {
+      showStatus(sel.name + ' を ' + C.cellLabel(cell.x, cell.y) + ' へ移動しました');
+    }
   }
 
   // ---------- 行動順 ----------
@@ -615,7 +684,7 @@
     var id = li.dataset.id;
     var btn = e.target.closest('button[data-act]');
     if (!btn) {
-      selectPiece(id);
+      selectPiece(id, true);
       return;
     }
     var act = btn.dataset.act;
@@ -1195,6 +1264,13 @@
   function bind() {
     byId('btn-next').addEventListener('click', nextTurn);
     byId('btn-undo').addEventListener('click', undo);
+    on('btn-undo-float', 'click', undo);
+    on('move-radius', 'change', function (e) {
+      settings.moveRadius = C.toInt(e.target.value, 5, 1, 30);
+      e.target.value = settings.moveRadius;
+      saveSettings();
+      renderMoveLayer();
+    });
     byId('btn-save-json').addEventListener('click', exportJson);
     byId('btn-load-json').addEventListener('click', function () { byId('file-json').click(); });
     byId('file-json').addEventListener('change', importJsonFile);

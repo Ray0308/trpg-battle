@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261224-2">
+  <meta name="app-version" content="20261230-1">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261224-2">
+  <link rel="stylesheet" href="style.css?v=20261230-1">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -17,7 +17,7 @@
     </div>
     <div class="topbar-actions">
       <button type="button" class="btn btn-primary" id="btn-next" title="現在の行動者を行動済みにして次へ">次の行動者へ ▶</button>
-      <button type="button" class="btn" id="btn-undo" title="直前の操作を取り消す (Ctrl+Z)">↶ 元に戻す</button>
+      <button type="button" class="btn btn-undo" id="btn-undo" title="直前の操作を取り消す (Ctrl+Z)">↶ 元に戻す</button>
       <button type="button" class="btn" id="btn-save-json" title="戦闘データをJSONファイルに書き出す">保存</button>
       <button type="button" class="btn" id="btn-load-json" title="JSONファイルから戦闘データを読み込む">読込</button>
       <input type="file" id="file-json" accept="application/json,.json" hidden>
@@ -41,6 +41,7 @@
           <button type="button" class="btn btn-sm" id="btn-warn-clear">予告全消去</button>
         </div>
         <div class="tool-group">
+          <label class="inline">移動範囲 <input type="number" id="move-radius" min="1" max="30" value="5" class="num-sm"> マス</label>
           <label class="inline"><input type="checkbox" id="range-show"> 射程表示</label>
           <label class="inline">半径 <input type="number" id="range-radius" min="0" max="60" value="3" class="num-sm"> マス</label>
           <select id="range-metric" aria-label="射程の数え方">
@@ -54,14 +55,16 @@
         <div class="board tool-move" id="board">
           <img class="board-bg" id="board-bg" alt="" hidden>
           <div class="grid-lines" id="grid-lines"></div>
+          <div class="layer" id="move-layer"></div>
           <div class="layer" id="range-layer"></div>
           <div class="layer" id="piece-layer"></div>
           <div class="layer" id="warn-layer"></div>
           <div class="layer" id="mask-layer"></div>
-          <div class="drop-indicator" id="drop-indicator" hidden></div>
+          <div class="drop-indicator" id="drop-indicator" hidden><span id="drop-label"></span></div>
         </div>
       </div>
-      <p class="hint kp-only" id="board-hint">駒をドラッグでマス移動／クリックで選択。マスク・予告範囲はモードを切り替えてマスをクリック（ドラッグで連続塗り）。</p>
+      <button type="button" class="btn btn-undo-float" id="btn-undo-float" title="直前の操作を取り消す" hidden>↶ 元に戻す</button>
+      <p class="hint kp-only" id="board-hint">駒をタップで選択すると移動範囲（青緑）が光ります。そのまま行き先マスをタップ、または駒をドラッグして離すと移動します。マスク・予告範囲はモードを切り替えてマスをクリック（ドラッグで連続塗り）。</p>
     </section>
 
     <aside class="sidebar">
@@ -248,7 +251,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261224-2"></script>
-  <script src="app.js?v=20261224-2"></script>
+  <script src="battle-core.js?v=20261230-1"></script>
+  <script src="app.js?v=20261230-1"></script>
 </body>
 </html>

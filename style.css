@@ -181,7 +181,12 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
   position: relative;
   width: calc(var(--cs) * var(--cols));
   height: calc(var(--cs) * var(--rows));
-  background: #2a2d26;
+  background:
+    radial-gradient(120% 90% at 50% 0%, rgba(201, 162, 39, .10), transparent 55%),
+    repeating-linear-gradient(0deg, rgba(255,255,255,.025) 0 2px, transparent 2px 5px),
+    repeating-linear-gradient(90deg, rgba(0,0,0,.14) 0 2px, transparent 2px 7px),
+    linear-gradient(160deg, #33382c 0%, #262a21 45%, #1d2019 100%);
+  box-shadow: inset 0 0 60px rgba(0,0,0,.55);
   user-select: none;
   touch-action: auto;
 }
@@ -205,6 +210,7 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 10px 0; }
   box-shadow: inset -1px -1px 0 rgba(255, 255, 255, .22);
 }
 .layer { position: absolute; inset: 0; pointer-events: none; }
+#move-layer { z-index: 1; }
 #range-layer { z-index: 1; }
 #piece-layer { z-index: 2; }
 #warn-layer { z-index: 3; }
@@ -488,4 +494,109 @@ body.mode-pl .kp-only { display: none !important; }
 
 @media (prefers-reduced-motion: reduce) {
   .magic-circle, .magic-circle .inner { animation-duration: 20s; }
+}
+
+/* ---------- 移動UX改修 (2026-12-30) ---------- */
+/* 移動可能範囲: 青緑の光 + 距離数字。射程(赤)・予告(赤)と色で見分ける */
+.cell.move-range {
+  background: radial-gradient(circle at 50% 50%, rgba(64, 224, 200, .34), rgba(64, 224, 200, .13) 70%);
+  outline: 1px solid rgba(94, 234, 212, .55);
+  outline-offset: -2px;
+  border-radius: 6px;
+  animation: pulse-move 1.8s ease-in-out infinite;
+}
+.move-dist {
+  position: absolute;
+  right: 3px;
+  bottom: 1px;
+  font-size: 10px;
+  font-weight: bold;
+  color: rgba(204, 251, 241, .85);
+  text-shadow: 0 1px 2px rgba(0,0,0,.8);
+}
+@keyframes pulse-move {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .55; }
+}
+/* ドロップ先: 金の塗り + マス名ラベル */
+.drop-indicator {
+  background: rgba(201, 162, 39, .28);
+  border-radius: 6px;
+  box-shadow: inset 0 0 0 2px rgba(201,162,39,.9), 0 0 16px rgba(201,162,39,.55);
+}
+#drop-label {
+  position: absolute;
+  top: -20px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #5a4710;
+  border: 1px solid var(--accent);
+  color: #ffe9a8;
+  font-size: 11px;
+  font-weight: bold;
+  white-space: nowrap;
+}
+/* 駒: 掴み判定を広げ、ドラッグ中は浮かせて拡大 */
+.piece::before {
+  content: "";
+  position: absolute;
+  inset: -10px;
+  min-width: 44px;
+  min-height: 44px;
+}
+.piece.dragging { z-index: 10; }
+.piece.dragging .token {
+  transform: scale(1.14);
+  box-shadow: 0 10px 22px rgba(0,0,0,.65), 0 0 0 3px var(--accent);
+}
+.token {
+  background: radial-gradient(circle at 35% 30%, #454b5e, #262a35 75%);
+  transition: transform .12s ease, box-shadow .12s ease;
+}
+.piece.active .piece-name { background: rgba(120, 18, 12, .88); color: #ffe1de; }
+/* Undo を目立たせる: 上部バー + 盤面右下フローティング */
+.btn-undo { border-color: var(--accent); color: #ffe9a8; font-weight: bold; }
+.btn-undo:disabled { color: inherit; font-weight: normal; }
+.board-area { position: relative; }
+.btn-undo-float {
+  position: sticky;
+  float: right;
+  bottom: 10px;
+  margin: -46px 10px 0 0;
+  z-index: 20;
+  padding: 10px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: linear-gradient(180deg, #6b5514, #4a3a0d);
+  color: #ffe9a8;
+  font-weight: bold;
+  box-shadow: 0 6px 18px rgba(0,0,0,.6);
+}
+.btn-undo-float[hidden] { display: none; }
+/* 行動中バッジ */
+.ord-current-badge {
+  display: inline-block;
+  margin-right: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: linear-gradient(180deg, #e0524a, #a52a24);
+  color: #fff;
+  font-size: 11px;
+  font-weight: bold;
+  vertical-align: 1px;
+}
+/* タッチ端末: ボタン・ツール・行動順ボタンの当たり判定を大きく */
+@media (pointer: coarse) {
+  .btn { min-height: 40px; }
+  .btn-sm { min-height: 36px; padding: 6px 12px; }
+  .btn-xs { min-width: 36px; min-height: 36px; }
+  .tool span { padding: 9px 14px; }
+  .order-item { padding: 8px; }
+  .panel > summary { padding: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cell.move-range { animation: none; }
+  .token { transition: none; }
 }
