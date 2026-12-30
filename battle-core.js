@@ -1296,6 +1296,11 @@
 
   var SYNC_FORMAT = 'trpg-battle-pl-sync';
   var SYNC_POLL_MS = 3000;
+  var SYNC_FETCH_TIMEOUT_MS = 10000;
+  // GAS側の保存上限 (20チャンク×45000文字) に余裕を持たせた送信上限。
+  var SYNC_MAX_PAYLOAD_CHARS = 880000;
+  var IMPORT_MAX_BYTES = 5000000;
+  var IMPORT_MAX_PIECES = 200;
   // 中継用GASはデプロイ済みで固定。KP/PLがURLを入力する必要はない
   // (再設置した場合は「詳細設定」で上書きできる)。
   var DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbw3b0cjakyvCOQzmJGmRQxQvIeuJ-IioQWx-3Sgrs1imCdm5tC99V2DfskOoqDRsWQtTw/exec';
@@ -1326,13 +1331,40 @@
    */
   function parseSyncParams(search) {
     var params;
-    try { params = new URLSearchParams(String(search || '')); } catch (e) { return { room: null, gas: DEFAULT_GAS_URL }; }
+    try { params = new URLSearchParams(String(search || '')); } catch (e) {
+      return { room: null, gas: DEFAULT_GAS_URL, roomInvalid: false };
+    }
     var room = params.get('room');
     var gas = params.get('gas');
     return {
       room: isValidRoomCode(room) ? room : null,
-      gas: isValidGasUrl(gas) ? gas.trim() : DEFAULT_GAS_URL
+      gas: isValidGasUrl(gas) ? gas.trim() : DEFAULT_GAS_URL,
+      // room= が付いているのに不正 (空・短すぎ・使えない文字) なら壊れたリンク。
+      // room 自体が無いリンクは従来のPLロック専用リンクなので不正扱いしない。
+      roomInvalid: params.has('room') && !isValidRoomCode(room)
     };
+  }
+
+  /** 同期送信の再試行までの待ち時間 (ms)。失敗が続くほど間隔を空ける。 */
+  function syncRetryDelayMs(failures) {
+    var n = typeof failures === 'number' && failures > 0 ? Math.floor(failures) : 1;
+    return Math.min(30000, 2000 * Math.pow(2, n - 1));
+  }
+
+  /** 同期ペイロードの大きさ (文字数)。上限判定用。 */
+  function syncPayloadChars(payload) {
+    try { return JSON.stringify(payload).length; } catch (e) { return Infinity; }
+  }
+
+  /** JSON読み込みの上限チェック。問題なければ null、あれば平易な理由文を返す。 */
+  function importLimitError(byteSize, pieceCount) {
+    if (typeof byteSize === 'number' && byteSize > IMPORT_MAX_BYTES) {
+      return 'ファイルが大きすぎます（上限 ' + Math.round(IMPORT_MAX_BYTES / 1000000) + 'MB）。読み込みを中止しました。';
+    }
+    if (typeof pieceCount === 'number' && pieceCount > IMPORT_MAX_PIECES) {
+      return '駒が多すぎます（上限 ' + IMPORT_MAX_PIECES + '体）。読み込みを中止しました。';
+    }
+    return null;
   }
 
   /** KPが配るPL同期リンク (PLロック＋部屋コード)。GAS URLは固定なので含めない
@@ -1371,15 +1403,20 @@
           id: phId, name: '？？？', faction: 'その他', dex: 0,
           hp: { cur: 1, max: 1 }, mp: { cur: 0, max: 0 }, san: { cur: 0, max: 0 },
           memo: '', image: '', x: 0, y: 0, hidden: true, casting: false,
-          acted: p.acted, excluded: false, mov: movePointsOf(p), size: 1, facing: 0, statuses: []
+          acted: p.acted, excluded: false, mov: null, size: 1, facing: 0, statuses: []
         });
         return;
       }
       idMap[p.id] = p.id;
+      // PC以外の数値 (HP/MP/SAN/DEX) は送信時点で伏せる。画面表示の隠しに頼らない。
+      // HP0で倒れていることだけは盤面で分かる情報なので残す (cur 0 / max 1)。
+      var isPC = p.faction === 'PC';
+      var maskedHp = p.hp.max > 0 && p.hp.cur <= 0 ? { cur: 0, max: 1 } : { cur: 1, max: 1 };
       pieces.push({
-        id: p.id, name: p.name, faction: p.faction, dex: p.dex,
-        hp: { cur: p.hp.cur, max: p.hp.max }, mp: { cur: p.mp.cur, max: p.mp.max },
-        san: { cur: p.san.cur, max: p.san.max },
+        id: p.id, name: p.name, faction: p.faction, dex: isPC ? p.dex : 0,
+        hp: isPC ? { cur: p.hp.cur, max: p.hp.max } : maskedHp,
+        mp: isPC ? { cur: p.mp.cur, max: p.mp.max } : { cur: 0, max: 0 },
+        san: isPC ? { cur: p.san.cur, max: p.san.max } : { cur: 0, max: 0 },
         memo: '', image: p.image, x: p.x, y: p.y, hidden: false, casting: p.casting,
         acted: p.acted, excluded: false, mov: p.mov, size: p.size, facing: p.facing,
         statuses: (p.statuses || []).map(function (s) { return { name: s.name, rounds: s.rounds }; })
@@ -1390,9 +1427,15 @@
     var currentIndex = cur && idMap[cur.id] ? order.indexOf(idMap[cur.id]) : 0;
     var phase = normalizePhase(st.phase);
     phase.actorId = cur && idMap[cur.id] ? idMap[cur.id] : null;
+    // 背景画像の埋め込みデータ (dataURL) は大きいので同期には含めない。
+    // URL指定の背景はそのまま送る (PL側でも同じ画像が見える)。
+    var board = Object.assign({}, st.board);
+    if (typeof board.background === 'string' && board.background.indexOf('data:') === 0) {
+      board.background = '';
+    }
     return {
       version: STATE_VERSION,
-      board: st.board,
+      board: board,
       pieces: pieces,
       order: order,
       currentIndex: Math.max(0, currentIndex),
@@ -1445,10 +1488,21 @@
     return { state: st, attack: attack, sentAt: typeof raw.sentAt === 'number' ? raw.sentAt : null };
   }
 
-  /** ポーリング結果を適用すべきか (新しいリビジョンのときだけ)。 */
-  function shouldApplySync(lastRevision, incomingRevision) {
-    return typeof incomingRevision === 'number' && isFinite(incomingRevision) &&
-      incomingRevision > (typeof lastRevision === 'number' ? lastRevision : 0);
+  /**
+   * ポーリング結果を適用すべきか。
+   * 通常はリビジョンが進んだとき。中継先が作り直されてリビジョンが巻き戻っても、
+   * 更新時刻 (updatedAt) が新しければ追従する (再読み込み不要)。
+   */
+  function shouldApplySync(lastRevision, incomingRevision, lastUpdatedAt, incomingUpdatedAt) {
+    if (typeof incomingRevision !== 'number' || !isFinite(incomingRevision)) return false;
+    var last = typeof lastRevision === 'number' ? lastRevision : 0;
+    if (incomingRevision > last) return true;
+    if (typeof incomingUpdatedAt === 'string' && incomingUpdatedAt &&
+        incomingUpdatedAt !== lastUpdatedAt &&
+        (typeof lastUpdatedAt !== 'string' || !lastUpdatedAt || incomingUpdatedAt > lastUpdatedAt)) {
+      return true;
+    }
+    return false;
   }
 
 
@@ -1550,6 +1604,13 @@
     buildSyncPayload: buildSyncPayload,
     parseSyncPayload: parseSyncPayload,
     shouldApplySync: shouldApplySync,
+    SYNC_FETCH_TIMEOUT_MS: SYNC_FETCH_TIMEOUT_MS,
+    SYNC_MAX_PAYLOAD_CHARS: SYNC_MAX_PAYLOAD_CHARS,
+    IMPORT_MAX_BYTES: IMPORT_MAX_BYTES,
+    IMPORT_MAX_PIECES: IMPORT_MAX_PIECES,
+    syncRetryDelayMs: syncRetryDelayMs,
+    syncPayloadChars: syncPayloadChars,
+    importLimitError: importLimitError,
     History: History
   };
 });

@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-12">
+  <meta name="app-version" content="20261230-13">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-12">
+  <link rel="stylesheet" href="style.css?v=20261230-13">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -16,7 +16,6 @@
       <span class="pill pill-next">次: <strong id="next-name">―</strong></span>
     </div>
     <div class="topbar-actions">
-      <button type="button" class="btn btn-primary kp-only" id="btn-next" title="フェーズを進める (Space / Enter)。移動→行動→次のキャラ">移動を終える ▶</button>
       <button type="button" class="btn btn-undo kp-only" id="btn-undo" title="直前の操作を取り消す (Ctrl+Z)">↶ 元に戻す</button>
       <button type="button" class="btn btn-undo kp-only" id="btn-redo" title="取り消した操作をやり直す (Ctrl+Shift+Z)">↷ やり直す</button>
       <button type="button" class="btn kp-only" id="btn-save-json" title="戦闘データをJSONファイルに書き出す">保存</button>
@@ -30,6 +29,8 @@
       <button type="button" class="btn btn-sm btn-unlock" id="btn-unlock" title="KP用の解除コードを入力して固定を外す" hidden>KPの方はこちら</button>
     </div>
     <div class="status-msg" id="status-msg" role="status" aria-live="polite"></div>
+    <div class="tab-warning" id="tab-warning" role="alert" hidden>⚠ 別のタブでもこのページが開いています。両方で操作すると保存が上書きし合うため、片方を閉じてください。</div>
+    <div class="tab-warning" id="pl-link-error" role="alert" hidden>リンクが正しくありません。KPに新しいリンクをもらってください。</div>
   </header>
 
   <main class="layout">
@@ -45,24 +46,24 @@
       </div>
       <div class="toolbar kp-only" id="toolbar">
         <div class="tool-group" role="radiogroup" aria-label="操作モード">
-          <label class="tool"><input type="radio" name="tool" value="move" checked><span>駒移動</span></label>
-          <label class="tool"><input type="radio" name="tool" value="mask-paint"><span>マスク塗る</span></label>
-          <label class="tool"><input type="radio" name="tool" value="mask-erase"><span>マスク消す</span></label>
-          <label class="tool"><input type="radio" name="tool" value="warn"><span>予告範囲</span></label>
-          <label class="tool"><input type="radio" name="tool" value="wall"><span>壁</span></label>
+          <label class="tool" title="駒をクリック／ドラッグして移動する通常モード"><input type="radio" name="tool" value="move" checked><span>駒移動</span></label>
+          <label class="tool" title="マスを塗ってPL側で黒塗りにする（部屋の奥などを隠す）"><input type="radio" name="tool" value="mask-paint"><span>マスク塗る</span></label>
+          <label class="tool" title="塗ったマスクを消す"><input type="radio" name="tool" value="mask-erase"><span>マスク消す</span></label>
+          <label class="tool" title="敵の攻撃が次に届く範囲などを色で予告表示する（PLにも見える）"><input type="radio" name="tool" value="warn"><span>予告範囲</span></label>
+          <label class="tool" title="壁のマスを置く／消す。移動範囲の計算で壁を避ける"><input type="radio" name="tool" value="wall"><span>壁</span></label>
         </div>
         <div class="tool-group">
-          <button type="button" class="btn btn-sm" id="btn-mask-fill">全マスク</button>
-          <button type="button" class="btn btn-sm" id="btn-mask-clear">マスク全消去</button>
-          <button type="button" class="btn btn-sm" id="btn-warn-clear">予告全消去</button>
-          <button type="button" class="btn btn-sm" id="btn-wall-clear">壁全消去</button>
+          <button type="button" class="btn btn-sm" id="btn-mask-fill" title="盤面全体をマスクする">全マスク</button>
+          <button type="button" class="btn btn-sm" id="btn-mask-clear" title="マスクをすべて消す">マスク全消去</button>
+          <button type="button" class="btn btn-sm" id="btn-warn-clear" title="予告範囲をすべて消す">予告全消去</button>
+          <button type="button" class="btn btn-sm" id="btn-wall-clear" title="壁をすべて消す">壁全消去</button>
         </div>
         <div class="tool-group">
           <label class="inline" title="フェーズ制オフ（自由操作）のときの移動範囲。フェーズ制では移動ポイント3マス（駒ごとMOVがあればその値）です">自由時の移動範囲 <input type="number" id="move-radius" min="1" max="30" value="3" class="num-sm"> マス</label>
           <label class="inline" title="KPの修正用。入れるとフェーズ・ポイントを無視して駒を置けます"><input type="checkbox" id="move-free"> 移動制限なし（修正用）</label>
-          <label class="inline"><input type="checkbox" id="range-show"> 射程表示</label>
-          <label class="inline">半径 <input type="number" id="range-radius" min="0" max="60" value="3" class="num-sm"> マス</label>
-          <select id="range-metric" aria-label="射程の数え方">
+          <label class="inline" title="選択中の駒を中心に、指定半径の範囲を色で表示する（射程・効果範囲の確認用）"><input type="checkbox" id="range-show"> 射程表示</label>
+          <label class="inline" title="射程表示の半径（マス）">半径 <input type="number" id="range-radius" min="0" max="60" value="3" class="num-sm"> マス</label>
+          <select id="range-metric" aria-label="射程の数え方" title="射程の数え方（斜めを1マスとするか等）">
             <option value="chebyshev">斜め1マス扱い</option>
             <option value="manhattan">縦横のみ</option>
             <option value="euclid">円形</option>
@@ -89,6 +90,14 @@
           <div class="layer" id="warn-layer"></div>
           <div class="layer" id="mask-layer"></div>
           <div class="drop-indicator" id="drop-indicator" hidden><span id="drop-label"></span></div>
+        </div>
+      </div>
+      <div class="board-empty kp-only" id="board-empty" hidden>
+        <p class="board-empty-title">まだ駒がありません</p>
+        <p class="note">まずサンプル戦闘で触ってみるのがおすすめです。自分のキャラで始める場合は駒を追加してください。</p>
+        <div class="row-actions board-empty-actions">
+          <button type="button" class="btn btn-primary" id="btn-sample-empty">サンプル戦闘を読み込む</button>
+          <button type="button" class="btn" id="btn-add-empty">駒を追加</button>
         </div>
       </div>
       <div class="quick-bar kp-only" id="quick-bar" hidden aria-label="選択中の駒の操作">
@@ -148,7 +157,7 @@
           <ul>
             <li>将棋・チェスのように、KPが駒を動かすとPLの端末の盤面が自動で更新されます（約3秒ごと）。PLはリンクを開くだけで、操作もリロードも不要です。</li>
             <li>KPは右側下部の「PL同期」パネルで「同期ON」にして、「PL同期リンク」をPLに渡すだけです（部屋コードは自動で入っています）。秘匿駒（隠蔽・マスク下・除外中）の名前・位置・数値はPL側へ送られません。</li>
-            <li>PL側の上部に「同期中」と出ていれば接続できています。「接続待ち」のままなら、KP側で同期がONか、リンクが正しいか確認してください。</li>
+            <li>PL側の上部に「PL同期中」と出ていれば接続できています。「接続待ち」のままなら、KP側で同期がONか、リンクが正しいか確認してください。</li>
           </ul>
           <h3>保存</h3>
           <ul>
@@ -373,10 +382,13 @@
             <label class="inline"><input type="checkbox" id="sync-enabled"> 同期ON（操作のたびにPLへ送信）</label>
           </div>
           <p class="note" id="sync-note">同期OFFの間は従来通りこの端末だけで動きます。</p>
+          <label class="block">解除コード（KPだけが知る言葉。4文字以上。PLがKP表示に戻れないようにするため）
+            <input type="password" id="pl-lock-code-sync" autocomplete="off" placeholder="例: ひみつのことば">
+          </label>
           <div class="row-actions">
             <button type="button" class="btn btn-sm btn-primary" id="btn-pl-sync-link">PL同期リンクを作ってコピー</button>
           </div>
-          <label class="block">PL同期リンク（PL表示固定＋自動更新。解除コードは下の「PL用リンク」パネルで設定）
+          <label class="block">PL同期リンク（PL表示固定＋自動更新）
             <input type="text" id="pl-sync-link-out" readonly placeholder="ここにリンクが出ます">
           </label>
           <details class="sync-advanced">
@@ -448,7 +460,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-12"></script>
-  <script src="app.js?v=20261230-12"></script>
+  <script src="battle-core.js?v=20261230-13"></script>
+  <script src="app.js?v=20261230-13"></script>
 </body>
 </html>

@@ -870,3 +870,25 @@ body.mode-pl .phase-bar .kp-only { display: none !important; }
 .pill-sync.sync-error { background: #3d1620; border-color: #a33; color: #ffb3ab; }
 .sync-steps { padding-left: 18px; }
 .sync-steps li { margin: 3px 0; }
+
+/* ---------- 空状態案内・警告バナー ---------- */
+.tab-warning {
+  flex-basis: 100%;
+  background: rgba(217, 68, 59, .16);
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  color: #ffb3ad;
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.board-empty {
+  margin: 10px 0;
+  padding: 18px 16px;
+  text-align: center;
+  background: linear-gradient(160deg, rgba(201, 162, 39, .14), rgba(74, 143, 224, .10));
+  border: 1px dashed var(--accent);
+  border-radius: 10px;
+}
+.board-empty-title { font-size: 17px; font-weight: bold; color: var(--accent); margin: 0 0 4px; }
+.board-empty-actions { justify-content: center; margin-top: 10px; }
+.board-empty-actions .btn { padding: 8px 18px; font-size: 14px; }

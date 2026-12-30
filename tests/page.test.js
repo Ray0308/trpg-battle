@@ -60,7 +60,15 @@ test('PL同期: パネル・状態表示・ガイド・GASコードの導線が�
   assert.ok(appJs.includes('接続待ち'));
   assert.ok(appJs.includes('送信に失敗'));
   // PLで受け取った状態を自動保存に書かない
-  assert.ok(appJs.includes('if (!plSyncActive()) saveLocal()'));
+  assert.ok(appJs.includes('if (!syncedStateActive) saveLocal()'));
+  assert.ok(appJs.includes('syncedStateActive = true'), '受信状態を保存対象外として印付け');
+  assert.ok(appJs.includes('restoreKpStateFromStorage'), '解除時にKP盤面へ復帰');
+  assert.ok(html.includes('id="pl-lock-code-sync"'), '同期パネル内に解除コード欄');
+  assert.ok(html.includes('id="pl-link-error"'), '壊れたPLリンクの明示');
+  assert.ok(html.includes('リンクが正しくありません。KPに新しいリンクをもらってください'));
+  assert.ok(html.includes('id="tab-warning"'), '2タブ警告');
+  assert.ok(appJs.includes('fetchWithTimeout'), 'fetchタイムアウト');
+  assert.ok(appJs.includes('syncRetryDelayMs'), '送信失敗の自動再送');
 });
 
 test('app.js が参照する要素 ID がすべて index.html に存在し、ID が重複しない', () => {
@@ -141,13 +149,14 @@ test('PL表示は閲覧専用: 編集・ダイス・ログ・操作ボタンが 
   assert.match(html, /<details class="panel kp-only" open id="editor-panel">/);
   assert.match(html, /<details class="panel kp-only" open>\s*<summary>ダイス<\/summary>/);
   assert.match(html, /<details class="panel kp-only" open>\s*<summary>ログ<\/summary>/);
-  for (const id of ['btn-next', 'btn-undo', 'btn-redo', 'btn-save-json', 'btn-load-json', 'btn-undo-float']) {
+  for (const id of ['btn-phase-advance', 'btn-undo', 'btn-redo', 'btn-save-json', 'btn-load-json', 'btn-undo-float']) {
     assert.match(html, new RegExp('class="[^"]*kp-only[^"]*" id="' + id + '"'), id);
   }
   // 状態変更の入口 commit と undo/redo/ダイスが PL で止まる
-  assert.match(appJs, /function commit\(mutate, opts\) \{\s*if \(isPL\(\)\) return false;/);
-  assert.match(appJs, /function undo\(\) \{\s*if \(isPL\(\)\) return;/);
-  assert.match(appJs, /function redo\(\) \{\s*if \(isPL\(\)\) return;/);
+  assert.match(appJs, /function commit\(mutate, opts\) \{\s*if \(syncedStateActive\)/);
+  assert.match(appJs, /function undo\(\) \{\s*if \(isPL\(\) \|\| syncedStateActive\) return;/);
+  assert.match(appJs, /function redo\(\) \{\s*if \(isPL\(\) \|\| syncedStateActive\) return;/);
+  assert.ok(!html.includes('id="btn-next"'), 'フェーズ進行ボタンは一本化（上部バー側なし）');
   assert.match(appJs, /function roll\(expr\) \{\s*if \(isPL\(\)\) return;/);
   // ログ本文を PL の DOM に残さない
   assert.match(appJs, /if \(isPL\(\)\) \{\s*\/\/ PL表示ではログ本文をDOMにも残さない/);
@@ -337,4 +346,27 @@ test('KP向け操作マニュアル howto.html があり、戦闘ページから
   assert.doesNotMatch(howto, /(?:src|href)="(?:https?:)?\/\//i);
   assert.match(howto, /name="viewport"/);
   assert.match(howto, /@media \(max-width:640px\)/);
+});
+
+test('駒0体の空状態案内とフェーズバー文言がある', () => {
+  assert.ok(html.includes('id="board-empty"'));
+  assert.ok(html.includes('id="btn-sample-empty"'));
+  assert.ok(html.includes('id="btn-add-empty"'));
+  assert.ok(appJs.includes('まず駒を追加するかサンプルを読み込んでください'));
+  assert.ok(appJs.includes("guide.open = true"), '駒0体でガイド自動オープン');
+  assert.ok(appJs.includes('HP0・行動不能'), '行動中HP0の案内');
+  assert.ok(!appJs.includes("detail.textContent = '駒を追加してください'"), 'HP0時に駒追加と誤案内しない');
+});
+
+test('ツールバーのモードボタンにtitleがあり、ガイド表記が実表示と一致する', () => {
+  for (const v of ['move', 'mask-paint', 'mask-erase', 'warn', 'wall']) {
+    assert.match(html, new RegExp('<label class="tool" title="[^"]+"><input type="radio" name="tool" value="' + v + '"'), v);
+  }
+  for (const id of ['btn-mask-fill', 'btn-mask-clear', 'btn-warn-clear', 'btn-wall-clear']) {
+    assert.match(html, new RegExp('id="' + id + '" title="[^"]+"'), id);
+  }
+  assert.ok(html.includes('「PL同期中」と出ていれば'));
+  const howto = read('howto.html');
+  assert.ok(howto.includes('予告範囲'), 'マニュアルに予告範囲の説明');
+  assert.ok(howto.includes('射程表示'), 'マニュアルに射程表示の説明');
 });

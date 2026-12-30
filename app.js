@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-12';
+  var APP_VERSION = '20261230-13';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -53,6 +53,11 @@
   var lastCommitAt = 0;
   var statusTimer = null;
   var recentTimer = null;
+  // PL同期で受信した表示用データを表示中か。この状態は本体保存・履歴に絶対書かない
+  // (KP端末でPLリンクを開いて解除・操作しても秘匿駒やログが消えないため)。
+  var syncedStateActive = false;
+  var tabId = 'tab-' + Math.random().toString(36).slice(2, 10);
+  var tabHeartbeatTimer = null;
 
   function byId(id) {
     return document.getElementById(id);
@@ -363,6 +368,11 @@
    * opts.coalesceKey が直前と同じで1.5秒以内なら履歴を増やさない (HP連打などを1枠にまとめる)。
    */
   function commit(mutate, opts) {
+    if (syncedStateActive) {
+      showStatus('これはPL表示用データです。KPの盤面は別に保存されています。' +
+        '操作するには、KP表示へ戻るときに元の盤面へ復帰してください。', true, true);
+      return false;
+    }
     if (isPL()) return false;
     var snapshot = JSON.stringify(state);
     var prevVisual = captureVisual(state);
@@ -394,7 +404,7 @@
   }
 
   function undo() {
-    if (isPL()) return;
+    if (isPL() || syncedStateActive) return;
     var snap = history.undo(JSON.stringify(state));
     if (!snap) {
       showStatus('取り消せる操作がありません');
@@ -412,7 +422,7 @@
   }
 
   function redo() {
-    if (isPL()) return;
+    if (isPL() || syncedStateActive) return;
     var snap = history.redo(JSON.stringify(state));
     if (!snap) {
       showStatus('やり直せる操作がありません');
@@ -431,6 +441,7 @@
 
   /** 再読み込み後もUndo/Redoできるよう履歴を保存する。大きすぎる場合は古い分から落とす。 */
   function persistHistory() {
+    if (syncedStateActive) return;
     try {
       var stack = history.stack.slice(-20);
       var future = history.future.slice(-20);
@@ -466,6 +477,7 @@
   }
 
   function scheduleSave() {
+    if (syncedStateActive) return;
     clearTimeout(saveTimer);
     saveTimer = setTimeout(saveLocal, 300);
   }
@@ -498,6 +510,7 @@
   }
 
   function saveLocal() {
+    if (syncedStateActive) return; // PL表示用データでKPの保存を上書きしない
     var json = JSON.stringify(state);
     try {
       localStorage.setItem(STORAGE_KEY, json);
@@ -565,6 +578,8 @@
   // ---------- 描画 ----------
 
   function renderAll() {
+    var emptyBox = byId('board-empty');
+    if (emptyBox) emptyBox.hidden = isPL() || state.pieces.length > 0;
     renderTopbar();
     renderBoard();
     renderOrder();
@@ -579,7 +594,6 @@
     byId('round-num').textContent = String(state.round);
     byId('current-name').textContent = isPL() ? C.plVisibleName(state, cur) : pieceName(cur);
     byId('next-name').textContent = isPL() ? C.plVisibleName(state, next) : pieceName(next);
-    byId('btn-next').disabled = C.countInTurn(state) === 0;
     renderPhaseBar(cur);
     byId('btn-undo').disabled = !history.canUndo();
     var redoBtn = byId('btn-redo');
@@ -611,17 +625,40 @@
     if (toggle) toggle.checked = info.mode === 'phase';
     bar.classList.toggle('phase-free', info.mode !== 'phase');
     bar.classList.toggle('phase-action', info.mode === 'phase' && info.stage === 'action');
+    if (!state.pieces.length) {
+      if (isPL()) {
+        title.textContent = 'KPの操作を待っています';
+        detail.textContent = '盤面が送られるとここに表示されます';
+      } else {
+        title.textContent = 'まず駒を追加するかサンプルを読み込んでください';
+        detail.textContent = '盤面の案内ボタン、または右側「駒の追加」から始められます';
+      }
+      if (btn) { btn.disabled = true; btn.textContent = '次のキャラへ ▶'; }
+      return;
+    }
     if (info.mode !== 'phase') {
       title.textContent = '自由操作モード';
       detail.textContent = 'フェーズ制オフ: 誰でもいつでも移動・攻撃できます';
-      if (btn) btn.textContent = '次の行動者へ ▶';
-      byId('btn-next').textContent = '次の行動者へ ▶';
+      if (btn) { btn.disabled = C.countInTurn(state) === 0; btn.textContent = '次の行動者へ ▶'; }
       return;
     }
     if (!cur) {
+      // 行動中のはずの駒がHP0・除外などで順送り対象外になっている場合。
+      var atIndex = state.order.length ? C.getPiece(state, state.order[state.currentIndex]) : null;
+      var downName = atIndex ? (isPL() ? C.plVisibleName(state, atIndex) : atIndex.name) : null;
+      if (atIndex && atIndex.hp.max > 0 && atIndex.hp.cur <= 0 && state.downSkip !== false) {
+        title.textContent = '行動中: ' + downName + '（HP0・行動不能）';
+        detail.textContent = C.countInTurn(state) > 0
+          ? 'HPを回復させるか、「次のキャラへ」で進めてください'
+          : '動ける駒がいません。HPを回復させるか、行動順パネルの「HP0は飛ばす」を外してください';
+        if (btn) { btn.disabled = C.countInTurn(state) === 0; btn.textContent = '次のキャラへ ▶'; }
+        return;
+      }
       title.textContent = '行動中の駒がいません';
-      detail.textContent = '駒を追加してください';
-      if (btn) btn.disabled = true;
+      detail.textContent = C.countInTurn(state) > 0
+        ? '「次のキャラへ」で進めてください'
+        : '全員が除外中か行動不能です。行動順パネルで復帰・回復させてください';
+      if (btn) { btn.disabled = C.countInTurn(state) === 0; btn.textContent = '次のキャラへ ▶'; }
       return;
     }
     if (btn) btn.disabled = false;
@@ -629,12 +666,10 @@
       title.textContent = '① 移動フェーズ: ' + name;
       detail.textContent = '移動ポイント残り ' + info.moveLeft + 'マス（' + '●'.repeat(info.moveLeft) + '○'.repeat(Math.max(0, info.moveMax - info.moveLeft)) + '）青緑のマスをタップ／ドラッグで移動';
       if (btn) btn.textContent = '移動を終える → 行動フェーズへ';
-      byId('btn-next').textContent = '移動を終える ▶';
     } else {
       title.textContent = '② 行動フェーズ: ' + name;
       detail.textContent = '行動ポイント残り ' + info.actionLeft + '回。攻撃（Aキー）・技能判定・状態付与を1回。何もしない場合はそのまま次へ';
       if (btn) btn.textContent = '行動を終える → 次のキャラへ';
-      byId('btn-next').textContent = '次のキャラへ ▶';
     }
   }
 
@@ -807,7 +842,7 @@
         });
         div.appendChild(srow);
       }
-      if (p.hp.max > 0) {
+      if (p.hp.max > 0 && (!isPL() || p.faction === 'PC')) {
         var bar = el('div', 'hpbar');
         var fill = el('i');
         var ratio = Math.max(0, Math.min(1, p.hp.cur / p.hp.max));
@@ -858,7 +893,8 @@
       if (cur && cur.id === p.id) main.appendChild(el('span', 'ord-current-badge', '▶ 行動中'));
       main.appendChild(el('span', 'ord-name', p.name + (p.hidden ? '（隠蔽）' : '') + (p.casting ? '（詠唱）' : '')));
       if (p.excluded) main.appendChild(el('span', 'ord-flag', '除外中（順送りで飛ばす）'));
-      var tie = state.order.some(function (oid) { var o = C.getPiece(state, oid); return o && o.id !== p.id && o.dex === p.dex; });
+      var showStats = !isPL() || p.faction === 'PC';
+      var tie = showStats && state.order.some(function (oid) { var o = C.getPiece(state, oid); return o && o.id !== p.id && o.dex === p.dex; });
       if (tie) main.appendChild(el('span', 'ord-flag', 'DEX同値'));
       if (p.hp.max > 0 && p.hp.cur <= 0) main.appendChild(el('span', 'ord-flag down-flag', '行動不能（HP0）'));
       if (p.statuses && p.statuses.length) {
@@ -866,10 +902,12 @@
           return C.statusIcon(st.name) + st.name + (st.rounds !== null && st.rounds !== undefined ? ' 残' + st.rounds + 'R' : '');
         }).join('　')));
       }
-      main.appendChild(el('span', 'ord-stats',
-        'HP ' + p.hp.cur + '/' + p.hp.max + '　MP ' + p.mp.cur + '/' + p.mp.max + '　SAN ' + p.san.cur + '/' + p.san.max));
+      if (showStats) {
+        main.appendChild(el('span', 'ord-stats',
+          'HP ' + p.hp.cur + '/' + p.hp.max + '　MP ' + p.mp.cur + '/' + p.mp.max + '　SAN ' + p.san.cur + '/' + p.san.max));
+      }
       li.appendChild(main);
-      li.appendChild(el('span', 'ord-dex', 'DEX ' + p.dex));
+      if (showStats) li.appendChild(el('span', 'ord-dex', 'DEX ' + p.dex));
       var moves = el('span', 'ord-move kp-only');
       var up = orderButton('up', '▲', p.name + 'を1つ上へ');
       up.disabled = i === 0;
@@ -1885,6 +1923,7 @@
   }
 
   function exportJson() {
+    if (syncedStateActive) { showStatus('PL表示用データは書き出せません。KP盤面に戻ってから保存してください。', true); return; }
     var data = { format: 'trpg-battle', version: C.STATE_VERSION, exportedAt: new Date().toISOString(), state: state };
     download('trpg-battle-' + timestamp() + '.json', JSON.stringify(data, null, 2), 'application/json');
     showStatus('JSONファイルを書き出しました');
@@ -1899,16 +1938,25 @@
   }
 
   function importJsonFile(e) {
+    if (syncedStateActive) { showStatus('PL表示用データ表示中は読み込めません。KP盤面に戻ってから読み込んでください。', true); e.target.value=''; return; }
     var input = e.target;
     var file = input.files && input.files[0];
     input.value = '';
     if (!file) return;
+    var sizeErr = C.importLimitError(file.size, null);
+    if (sizeErr) { showStatus(sizeErr, true); return; }
     var reader = new FileReader();
     reader.onerror = function () { showStatus('ファイルを読み込めませんでした', true); };
     reader.onload = function () {
       var loaded;
       try {
-        loaded = C.normalizeState(JSON.parse(reader.result));
+        var parsedJson = JSON.parse(reader.result);
+        var rawState = parsedJson && parsedJson.format === 'trpg-battle' && parsedJson.state
+          ? parsedJson.state : parsedJson;
+        var pieceErr = C.importLimitError(null,
+          rawState && Array.isArray(rawState.pieces) ? rawState.pieces.length : 0);
+        if (pieceErr) { showStatus(pieceErr, true); return; }
+        loaded = C.normalizeState(parsedJson);
       } catch (err) {
         showStatus('JSONを読み込めませんでした: ' + err.message, true);
         return;
@@ -1981,8 +2029,27 @@
   var syncPushQueued = false;
   var syncAttackEvent = null; // 次回送信に載せる攻撃演出 (1回だけ)
   var syncPollTimer = null;
+  var syncPolling = false;
   var syncLastRevision = 0;
-  var syncParams = { room: null, gas: null }; // PLリンクから読んだ同期指定
+  var syncLastUpdatedAt = null;
+  var syncPushFailures = 0;
+  var syncRetryTimer = null;
+  var syncParams = { room: null, gas: null, roomInvalid: false }; // PLリンクから読んだ同期指定
+
+  /** タイムアウト付きfetch。応答が無いまま固まらないようにする。 */
+  function fetchWithTimeout(url, opts) {
+    var controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    var timer = controller ? setTimeout(function () { controller.abort(); }, C.SYNC_FETCH_TIMEOUT_MS) : null;
+    var o = Object.assign({}, opts || {});
+    if (controller) o.signal = controller.signal;
+    return fetch(url, o).then(function (res) {
+      if (timer) clearTimeout(timer);
+      return res;
+    }, function (err) {
+      if (timer) clearTimeout(timer);
+      throw err;
+    });
+  }
 
   /** 実際に使う中継先URL。詳細設定で上書きされていなければ固定URL。 */
   function effectiveGasUrl() {
@@ -2030,22 +2097,39 @@
   }
 
   function pushSync() {
-    if (!syncPushEnabled()) return;
+    if (!syncPushEnabled() || syncedStateActive) return;
     if (syncPushInFlight) { syncPushQueued = true; return; }
-    syncPushInFlight = true;
     var attack = syncAttackEvent;
-    syncAttackEvent = null;
     var payload = C.buildSyncPayload(state, { attack: attack });
-    fetch(effectiveGasUrl(), {
+    if (C.syncPayloadChars(payload) > C.SYNC_MAX_PAYLOAD_CHARS) {
+      // 大きすぎる場合は送らず、理由を平易に伝える (黙って止まらない)。
+      syncAttackEvent = null;
+      setSyncStatus('⚠ PL同期: 画像が大きすぎて同期できません', 'error');
+      showStatus('⚠ 画像が大きすぎてPL同期できません。背景を外すか、駒画像を小さくしてください。' +
+        '（背景画像の埋め込みデータは同期に含まれません。駒画像が多い・大きい場合に起きます）', true, true);
+      return;
+    }
+    syncPushInFlight = true;
+    syncAttackEvent = null;
+    fetchWithTimeout(effectiveGasUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ action: 'save', room: settings.sync.room, data: payload })
     }).then(function (res) { return res.json(); }).then(function (json) {
-      if (!json || json.ok !== true) throw new Error((json && json.error) || 'save_failed');
+      if (!json || json.ok !== true) throw new Error('save_failed');
+      syncPushFailures = 0;
       setSyncStatus('PL同期ON: 送信済み ' + new Date().toLocaleTimeString('ja-JP'));
-    }).catch(function (err) {
-      setSyncStatus('⚠ PL同期の送信に失敗しています（' + err.message + '）', 'error');
-      showStatus('⚠ PL同期の送信に失敗しています。PLの盤面は更新されていません。通信環境を確認してください。', true, true);
+    }).catch(function () {
+      // 次の操作を待たず、間隔を空けながら自動で再送する (最新盤面を送り直す)。
+      syncPushFailures += 1;
+      setSyncStatus('⚠ PL同期の送信に失敗しています（自動で再送中 ' + syncPushFailures + '回目）', 'error');
+      if (syncPushFailures === 1) {
+        showStatus('⚠ PL同期の送信に失敗しています。自動で再送します。通信環境を確認してください。', true, true);
+      }
+      clearTimeout(syncRetryTimer);
+      syncRetryTimer = setTimeout(function () {
+        if (syncPushEnabled() && !syncedStateActive) pushSync();
+      }, C.syncRetryDelayMs(syncPushFailures));
     }).then(function () {
       syncPushInFlight = false;
       if (syncPushQueued) { syncPushQueued = false; scheduleSyncPush(); }
@@ -2057,6 +2141,7 @@
     if (!parsed) return false;
     var prevVisual = captureVisual(state);
     state = parsed.state;
+    syncedStateActive = true; // 以後この状態は保存・履歴・操作の対象にしない
     if (ui.selectedId && !C.getPiece(state, ui.selectedId)) ui.selectedId = null;
     queueFx(prevVisual);
     pendingAttack = parsed.attack;
@@ -2067,13 +2152,22 @@
   }
 
   function pollSync() {
-    if (!plSyncActive()) return;
+    if (!plSyncActive()) { syncPolling = false; return; }
+    syncPolling = true;
     var url = syncParams.gas + '?action=load&room=' + encodeURIComponent(syncParams.room);
-    fetch(url).then(function (res) { return res.json(); }).then(function (json) {
-      if (!json || json.ok !== true) throw new Error((json && json.error) || 'load_failed');
-      if (C.shouldApplySync(syncLastRevision, json.revision)) {
+    fetchWithTimeout(url).then(function (res) { return res.json(); }).then(function (json) {
+      if (!json || json.ok !== true) throw new Error('load_failed');
+      if (!json.data) {
+        // 部屋が空 (中継先の作り直し等)。巻き戻りに追従できるよう控えを合わせる。
+        syncLastRevision = typeof json.revision === 'number' ? json.revision : 0;
+        syncLastUpdatedAt = json.updatedAt || null;
+        setSyncStatus('PL同期: 接続待ち…（KPが同期ONで操作すると盤面が出ます）', 'wait');
+        return;
+      }
+      if (C.shouldApplySync(syncLastRevision, json.revision, syncLastUpdatedAt, json.updatedAt)) {
         syncLastRevision = json.revision;
-        if (json.data && applySyncedPayload(json.data)) {
+        syncLastUpdatedAt = json.updatedAt || null;
+        if (applySyncedPayload(json.data)) {
           setSyncStatus('PL同期中: 最終更新 ' + new Date().toLocaleTimeString('ja-JP'));
           return;
         }
@@ -2084,12 +2178,26 @@
       setSyncStatus('PL同期: 接続待ち…（取得できていません。数秒後に自動で再試行します）', 'wait');
     }).then(function () {
       if (plSyncActive()) syncPollTimer = setTimeout(pollSync, C.SYNC_POLL_MS);
+      else syncPolling = false;
     });
+  }
+
+  function stopPlSyncPolling() {
+    clearTimeout(syncPollTimer);
+    syncPollTimer = null;
+    syncPolling = false;
   }
 
   function startPlSync() {
     syncParams = C.parseSyncParams(window.location.search);
-    if (!plSyncActive()) return;
+    if (syncParams.roomInvalid && isPL()) {
+      var errBox = byId('pl-link-error');
+      if (errBox) errBox.hidden = false;
+      setSyncStatus('⚠ リンクが正しくありません', 'error');
+      showStatus('リンクが正しくありません。KPに新しいリンクをもらってください。', true, true);
+      return;
+    }
+    if (!plSyncActive() || syncPolling) return;
     setSyncStatus('PL同期: 接続待ち…', 'wait');
     pollSync();
   }
@@ -2124,7 +2232,7 @@
       showStatus('先に部屋コードを設定してください。', true);
       return;
     }
-    var codeInput = byId('pl-lock-code');
+    var codeInput = byId('pl-lock-code-sync') || byId('pl-lock-code');
     var code = codeInput ? codeInput.value : '';
     if (code) {
       if (code.length < 4) { showStatus('解除コードは4文字以上にしてください。', true); return; }
@@ -2133,7 +2241,7 @@
       codeInput.value = '';
     }
     if (!settings.kpCodeHash) {
-      showStatus('PL同期リンクには解除コードが必要です。下の「PL用リンク」パネルで解除コード（4文字以上）を入力してから、もう一度押してください。', true);
+      showStatus('PL同期リンクには解除コードが必要です。このパネルの「解除コード」欄に入力してから、もう一度押してください。', true);
       return;
     }
     var base = window.location.origin + window.location.pathname;
@@ -2184,6 +2292,36 @@
     }
   }
 
+  /**
+   * PL同期で受信した表示用データから、保存済みのKP盤面へ復帰する。
+   * 受信データは保存されていないので、KPの秘匿駒・ログはそのまま残っている。
+   */
+  function restoreKpStateFromStorage() {
+    var restored = null;
+    try {
+      var raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) restored = C.normalizeState(JSON.parse(raw));
+    } catch (e) { restored = null; }
+    state = restored || C.createDefaultState();
+    syncedStateActive = false;
+    ui.selectedId = null;
+    ui.attackFromId = null;
+    loadHistory();
+  }
+
+  /**
+   * KP表示へ入る前の共通処理。受信したPL表示用データのまま操作させない。
+   * 復帰してよければ true、やめるなら false。
+   */
+  function prepareEnterKpView() {
+    if (!syncedStateActive) return true;
+    var ok = window.confirm('これはPL表示用データです。KPの盤面は別に保存されています。\n' +
+      '保存済みのKP盤面に戻ってKP表示にしますか？（PL表示用データは保存されません）');
+    if (!ok) return false;
+    restoreKpStateFromStorage();
+    return true;
+  }
+
   /** PL固定の解除。コードが合ったときだけKP表示に戻る。 */
   function unlockPlLock() {
     if (!plLocked) return;
@@ -2193,15 +2331,22 @@
       showStatus('コードが違います。PL表示のままです。', true);
       return;
     }
+    if (!prepareEnterKpView()) {
+      showStatus('PL表示のままです。KP盤面は保存されたまま残っています。');
+      return;
+    }
     plLocked = false;
     settings.plLockToken = null;
     settings.viewMode = 'KP';
     saveSettings();
+    stopPlSyncPolling();
     try {
       window.history.replaceState(null, '', window.location.pathname);
     } catch (e) { /* URL書き換え不可でも解除自体は有効 */ }
     renderAll();
-    showStatus('PL固定を解除しました（KP表示）');
+    renderSyncForm();
+    showStatus('PL固定を解除しました（KP表示）。保存済みのKP盤面に戻っています。');
+    if (syncPushEnabled()) pushSync();
   }
 
   /** KPが解除コードを設定し、PL用リンクを作ってコピーする。リンクにコードは含めない。 */
@@ -2248,7 +2393,6 @@
   }
 
   function bind() {
-    byId('btn-next').addEventListener('click', nextTurn);
     on('btn-phase-advance', 'click', nextTurn);
     on('phase-mode-toggle', 'change', function (e) {
       commit(function () {
@@ -2293,8 +2437,11 @@
           return;
         }
       }
+      if (isPL() && !prepareEnterKpView()) return;
       settings.viewMode = isPL() ? 'KP' : 'PL';
       saveSettings();
+      if (isPL()) startPlSync(); // PL表示に戻したら同期取得を再開する
+      else stopPlSyncPolling();
       var sel = selectedPiece();
       if (isPL() && sel && isHiddenFromPL(sel)) ui.selectedId = null;
       renderAll();
@@ -2414,6 +2561,7 @@
     on('btn-zoom-out', 'click', function () { setZoom(ui.zoom / 1.25); });
     ['cfg-bg-scale', 'cfg-bg-x', 'cfg-bg-y'].forEach(function (id) {
       on(id, 'input', function (e) {
+        if (syncedStateActive) return;
         var v = parseInt(e.target.value, 10) || 0;
         if (id === 'cfg-bg-scale') { state.board.bgScale = v; byId('bg-scale-label').textContent = v + '%'; }
         if (id === 'cfg-bg-x') state.board.bgX = v;
@@ -2466,6 +2614,14 @@
       });
     });
     on('btn-sample', 'click', loadSample);
+    on('btn-sample-empty', 'click', loadSample);
+    on('btn-add-empty', 'click', function () {
+      var nameInput = byId('add-name');
+      if (nameInput) {
+        nameInput.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        nameInput.focus();
+      }
+    });
     var quickBar = byId('quick-bar');
     if (quickBar) quickBar.addEventListener('click', function (e) {
       if (isPL()) return;
@@ -2549,7 +2705,37 @@
           : 'そこへは移動できません（壁・盤面外・移動範囲外）', true);
       }
     });
-    window.addEventListener('beforeunload', function () { if (!plSyncActive()) saveLocal(); });
+    window.addEventListener('beforeunload', function () { if (!syncedStateActive) saveLocal(); });
+  }
+
+  var TAB_HEARTBEAT_KEY = 'trpg-battle-tab-heartbeat-v1';
+  function warnOtherTab() {
+    var box = byId('tab-warning');
+    if (box) box.hidden = false;
+    showStatus('⚠ 別のタブでもこのページが開いています。両方で操作すると保存が上書きし合うため、片方を閉じてください。', true, true);
+  }
+  function tabHeartbeat() {
+    if (isPL() || syncedStateActive) return;
+    try {
+      var raw = localStorage.getItem(TAB_HEARTBEAT_KEY);
+      var other = raw ? JSON.parse(raw) : null;
+      if (other && other.id !== tabId && Date.now() - other.t < 12000) warnOtherTab();
+      localStorage.setItem(TAB_HEARTBEAT_KEY, JSON.stringify({ id: tabId, t: Date.now() }));
+    } catch (e) { /* 検知できなくても動作は続ける */ }
+  }
+  function watchOtherTabs() {
+    tabHeartbeat();
+    tabHeartbeatTimer = setInterval(tabHeartbeat, 5000);
+    window.addEventListener('storage', function (e) {
+      if (isPL() || syncedStateActive) return;
+      if (e.key === STORAGE_KEY && e.newValue) warnOtherTab();
+      if (e.key === TAB_HEARTBEAT_KEY && e.newValue) {
+        try {
+          var other = JSON.parse(e.newValue);
+          if (other && other.id !== tabId) warnOtherTab();
+        } catch (err) { /* 無視 */ }
+      }
+    });
   }
 
   function init() {
@@ -2564,6 +2750,11 @@
     renderSettingsForm();
     renderBackupOptions();
     renderAll();
+    if (!isPL() && state.pieces.length === 0) {
+      var guide = byId('guide-panel');
+      if (guide) guide.open = true;
+    }
+    watchOtherTabs();
     startPlSync();
     if (syncPushEnabled()) pushSync();
     if (checkVersion() && restored && !plSyncActive()) showStatus('前回の戦闘を自動保存から再開しました');

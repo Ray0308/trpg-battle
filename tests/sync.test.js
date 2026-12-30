@@ -87,10 +87,10 @@ test('部屋コード・GAS URL・リンクの検証と往復', () => {
   assert.ok(link.startsWith('https://ray0308.github.io/trpg-battle/?view=pl&lock='));
   assert.ok(!link.includes('ひみつのことば'), '解除コード自体は含めない');
   const parsed = C.parseSyncParams(link.slice(link.indexOf('?')));
-  assert.deepEqual(parsed, { room: 'Ab3dEf7h', gas });
+  assert.deepEqual(parsed, { room: 'Ab3dEf7h', gas, roomInvalid: false });
   // 不正な部屋コードは同期しない。GAS URLは固定が既定
   assert.deepEqual(C.parseSyncParams('?room=!!&gas=https://example.com/'),
-    { room: null, gas: C.DEFAULT_GAS_URL });
+    { room: null, gas: C.DEFAULT_GAS_URL, roomInvalid: true });
   // 固定URLは妥当なGAS URLで、新リンクには gas= を含めない
   assert.equal(C.isValidGasUrl(C.DEFAULT_GAS_URL), true);
   const link2 = C.buildPlSyncLink('https://ray0308.github.io/trpg-battle/', {
@@ -98,7 +98,7 @@ test('部屋コード・GAS URL・リンクの検証と往復', () => {
   });
   assert.ok(!link2.includes('gas='), '固定GAS URLはリンクに含めない');
   assert.deepEqual(C.parseSyncParams(link2.slice(link2.indexOf('?'))),
-    { room: 'Ab3dEf7h', gas: C.DEFAULT_GAS_URL });
+    { room: 'Ab3dEf7h', gas: C.DEFAULT_GAS_URL, roomInvalid: false });
   const link3 = C.buildPlSyncLink('https://ray0308.github.io/trpg-battle/', {
     code: 'ひみつのことば', room: 'Ab3dEf7h', gas: C.DEFAULT_GAS_URL,
   });
@@ -184,4 +184,64 @@ test('GASモック: 保存→取得、リビジョン増加、部屋の分離、
   // 不正な部屋コードは拒否
   assert.equal(post({ action: 'save', room: '!!', data: payload }).ok, false);
   assert.equal(get({ action: 'load', room: 'x' }).ok, false);
+});
+
+test('PL同期データ: PC以外のHP/MP/SAN/DEXは送信時点で伏せ、秘匿プレースホルダにMOVを含めない', () => {
+  const s = sampleWithSecrets();
+  const payload = C.buildSyncPayload(s);
+  for (const p of payload.state.pieces) {
+    if (p.faction === 'PC') continue;
+    assert.equal(p.dex, 0, p.name + ' DEX');
+    assert.ok(p.hp.cur <= 1 && p.hp.max <= 1, p.name + ' HP');
+    assert.deepEqual(p.mp, { cur: 0, max: 0 }, p.name + ' MP');
+    assert.deepEqual(p.san, { cur: 0, max: 0 }, p.name + ' SAN');
+  }
+  const pc = payload.state.pieces.find((p) => p.name === '探索者A');
+  assert.equal(pc.dex, 70);
+  assert.deepEqual(pc.hp, { cur: 12, max: 12 });
+  const secret = payload.state.pieces.find((p) => p.name === '？？？');
+  assert.ok(secret);
+  assert.equal(secret.mov, null, '秘匿駒のMOVを漏らさない');
+  // HP0の敵は倒れていることだけ分かる
+  const s2 = C.createSampleState();
+  const enemy = s2.pieces.find((p) => p.name === '狂信者');
+  enemy.hp.cur = 0;
+  const down = C.buildSyncPayload(s2).state.pieces.find((p) => p.name === '狂信者');
+  assert.deepEqual(down.hp, { cur: 0, max: 1 });
+});
+
+test('PL同期データ: 背景の埋め込み画像は含めず、URL背景は残す。サイズ上限判定がある', () => {
+  const s = C.createSampleState();
+  s.board.background = 'data:image/jpeg;base64,' + 'A'.repeat(5000);
+  assert.equal(C.buildSyncPayload(s).state.board.background, '');
+  s.board.background = 'https://example.com/map.jpg';
+  assert.equal(C.buildSyncPayload(s).state.board.background, 'https://example.com/map.jpg');
+  assert.ok(C.SYNC_MAX_PAYLOAD_CHARS <= 900000);
+  const big = { state: { pieces: [{ image: 'x'.repeat(C.SYNC_MAX_PAYLOAD_CHARS + 10) }] } };
+  assert.ok(C.syncPayloadChars(big) > C.SYNC_MAX_PAYLOAD_CHARS);
+});
+
+test('再送間隔はバックオフし、巻き戻りリビジョンにも更新時刻で追従する', () => {
+  assert.equal(C.syncRetryDelayMs(1), 2000);
+  assert.equal(C.syncRetryDelayMs(2), 4000);
+  assert.equal(C.syncRetryDelayMs(3), 8000);
+  assert.equal(C.syncRetryDelayMs(99), 30000);
+  assert.equal(C.SYNC_FETCH_TIMEOUT_MS, 10000);
+  // GAS作り直しでリビジョンが巻き戻っても、更新時刻が新しければ適用
+  assert.equal(C.shouldApplySync(10, 1, '2026-12-30T01:00:00.000Z', '2026-12-30T02:00:00.000Z'), true);
+  assert.equal(C.shouldApplySync(10, 1, '2026-12-30T02:00:00.000Z', '2026-12-30T01:00:00.000Z'), false);
+  assert.equal(C.shouldApplySync(10, 10, '2026-12-30T01:00:00.000Z', '2026-12-30T01:00:00.000Z'), false);
+});
+
+test('壊れた部屋コードのリンクを検知し、部屋コード無しリンクは不正扱いしない', () => {
+  assert.equal(C.parseSyncParams('?view=pl&lock=abc&room=').roomInvalid, true);
+  assert.equal(C.parseSyncParams('?view=pl&room=ab').roomInvalid, true);
+  assert.equal(C.parseSyncParams('?view=pl&lock=abc').roomInvalid, false);
+  assert.equal(C.parseSyncParams('').roomInvalid, false);
+});
+
+test('JSON読み込み上限: サイズと駒数', () => {
+  assert.equal(C.importLimitError(1000, 10), null);
+  assert.ok(C.importLimitError(C.IMPORT_MAX_BYTES + 1, 10).includes('大きすぎます'));
+  assert.ok(C.importLimitError(1000, C.IMPORT_MAX_PIECES + 1).includes('駒が多すぎます'));
 });

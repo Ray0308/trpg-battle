@@ -163,10 +163,10 @@ async function main() {
     check('移動がログに残る', (await cdp.eval(`document.querySelector('#log-list li').textContent`)).includes('移動: ' + first.name + ' A1 → E4'));
 
     // --- 順送り・ラウンド ---
-    await cdp.eval(`document.getElementById('btn-next').click(); true`);
+    await cdp.eval(`document.getElementById('btn-phase-advance').click(); true`);
     check('順送りで次の行動者へ', (await cdp.eval(`document.getElementById('current-name').textContent`)) === '深きもの');
     check('行動済みはグレーアウト', (await cdp.eval(`document.querySelector('#order-list .order-item').classList.contains('acted') && getComputedStyle(document.querySelector('.order-item.acted')).opacity`)) === '0.45');
-    await cdp.eval(`document.getElementById('btn-next').click(); document.getElementById('btn-next').click(); true`);
+    await cdp.eval(`document.getElementById('btn-phase-advance').click(); document.getElementById('btn-phase-advance').click(); true`);
     check('末尾から順送りでラウンド2', (await cdp.eval(`document.getElementById('round-num').textContent`)) === '2');
     check('ラウンド開始がログに残る', (await cdp.eval(`[...document.querySelectorAll('#log-list li')].some(li => li.textContent.includes('ラウンド2開始'))`)));
     await cdp.eval(`document.querySelectorAll('#order-list .order-item')[0].querySelector('[data-act=down]').click(); true`);
@@ -368,7 +368,7 @@ async function main() {
     check('行動中の駒を削除すると次の駒が行動中になる',
       expectedNext.startsWith(curAfter) && (await cdp.eval(`document.querySelectorAll('#order-list .order-item.current').length`)) === 1,
       { before: beforeDel, removed: curBefore, now: curAfter });
-    await clickEl('#btn-next');
+    await clickEl('#btn-phase-advance');
     check('削除後も順送りできる', (await currentName()) !== curAfter && (await currentName()) !== '―');
     await clickEl('#btn-undo');
     await clickEl('#btn-undo');
@@ -394,7 +394,7 @@ async function main() {
     check('除外: 上部バーの「次」が除外駒を飛ばす', !exName.startsWith(await cdp.eval(`document.getElementById('next-name').textContent`)));
     const seen = [];
     for (let i = 0; i < names0.length * 2; i++) {
-      await clickEl('#btn-next');
+      await clickEl('#btn-phase-advance');
       seen.push(await currentName());
     }
     check('除外: 順送り（2周）で除外駒が一度も行動中にならない', seen.every((n) => !exName.startsWith(n)) && seen.length === names0.length * 2, seen);
@@ -419,7 +419,7 @@ async function main() {
       await cdp.eval(`(() => { const li = document.querySelector('#order-list .order-item[data-id="${exId}"]'); return !li.classList.contains('excluded') && !!li.querySelector('[data-act=exclude]') && !document.querySelector('#piece-layer .piece.excluded'); })()`));
     const seen2 = [];
     for (let i = 0; i < names0.length; i++) {
-      await clickEl('#btn-next');
+      await clickEl('#btn-phase-advance');
       seen2.push(await currentName());
     }
     check('復帰: 順送りで再び行動中になる', seen2.some((n) => exName.startsWith(n)), seen2);
