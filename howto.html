@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KP向け操作マニュアル | 戦闘ボード（クトゥルフTRPG）</title>
+<style>
+  :root{
+    --bg:#15161b; --panel:#1f2129; --panel-2:#282b35; --border:#3a3e4b;
+    --text:#e8e6e1; --muted:#9a9caa; --accent:#c9a227; --accent-soft:#e8cf7a;
+    --danger:#d9443b; --pc:#4a8fe0; --npc:#3fb27f; --enemy:#d9443b; --other:#a07ad9;
+    --teal:#2ea8a0;
+    font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Yu Gothic UI","Meiryo",system-ui,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0; color:var(--text); line-height:1.75; font-size:16px;
+    background:
+      radial-gradient(900px 420px at 85% -80px, rgba(201,162,39,.16), transparent 60%),
+      radial-gradient(700px 500px at -120px 30%, rgba(74,143,224,.10), transparent 60%),
+      radial-gradient(800px 600px at 110% 75%, rgba(160,122,217,.10), transparent 60%),
+      var(--bg);
+  }
+  .wrap{max-width:880px; margin:0 auto; padding:0 18px 80px}
+  header.hero{padding:44px 0 10px; text-align:center}
+  .hero .kicker{letter-spacing:.35em; color:var(--accent); font-size:12px; margin:0}
+  .hero h1{font-size:clamp(26px,5vw,40px); margin:10px 0 6px; line-height:1.3}
+  .hero h1 .gold{color:var(--accent-soft)}
+  .hero p.lead{color:var(--muted); margin:0 auto; max-width:640px}
+  .hero .cta{display:inline-block; margin-top:20px; padding:10px 22px; border:1px solid var(--accent);
+    border-radius:999px; color:var(--accent-soft); text-decoration:none; background:rgba(90,71,16,.35)}
+  .hero .cta:hover{background:rgba(90,71,16,.6)}
+  .stars{display:block; margin:18px auto 0; max-width:520px; width:100%; opacity:.85}
+  nav.toc{
+    margin:28px 0 8px; padding:18px 22px; border:1px solid var(--border); border-radius:14px;
+    background:linear-gradient(160deg, rgba(40,43,53,.9), rgba(31,33,41,.9));
+    box-shadow:0 10px 30px rgba(0,0,0,.35);
+  }
+  nav.toc h2{margin:0 0 10px; font-size:15px; color:var(--accent-soft); letter-spacing:.15em}
+  nav.toc ol{margin:0; padding-left:1.4em; columns:2; column-gap:2.2em}
+  nav.toc li{margin:3px 0; break-inside:avoid}
+  nav.toc a{color:var(--text); text-decoration:none}
+  nav.toc a:hover{color:var(--accent-soft); text-decoration:underline}
+  section{
+    margin-top:26px; padding:24px 26px 10px; border:1px solid var(--border); border-radius:16px;
+    background:linear-gradient(165deg, rgba(40,43,53,.75), rgba(31,33,41,.92) 55%);
+    box-shadow:0 10px 30px rgba(0,0,0,.30);
+  }
+  section h2{margin:0 0 4px; font-size:22px; line-height:1.4}
+  section h2 .num{
+    display:inline-flex; align-items:center; justify-content:center; width:34px; height:34px;
+    margin-right:10px; border-radius:50%; vertical-align:-6px; font-size:16px; color:#15161b;
+    background:radial-gradient(circle at 32% 30%, #f3dd96, var(--accent) 70%);
+    box-shadow:0 0 0 3px rgba(201,162,39,.25), 0 4px 10px rgba(0,0,0,.4);
+  }
+  section h3{margin:20px 0 4px; font-size:17px; color:var(--accent-soft)}
+  section p{margin:8px 0}
+  ol.steps{counter-reset:step; list-style:none; padding:0; margin:12px 0}
+  ol.steps>li{counter-increment:step; position:relative; padding:6px 0 6px 46px; margin:4px 0}
+  ol.steps>li::before{
+    content:counter(step); position:absolute; left:0; top:6px; width:30px; height:30px;
+    display:flex; align-items:center; justify-content:center; border-radius:50%;
+    border:1px solid var(--accent); color:var(--accent-soft); font-weight:bold; font-size:14px;
+    background:rgba(90,71,16,.35);
+  }
+  ul{padding-left:1.3em; margin:8px 0}
+  li{margin:4px 0}
+  .btn-name{
+    display:inline-block; padding:0 8px; border:1px solid var(--border); border-bottom-width:2px;
+    border-radius:6px; background:var(--panel-2); font-size:.92em; white-space:nowrap;
+  }
+  kbd{
+    display:inline-block; padding:0 7px; border:1px solid var(--border); border-bottom-width:3px;
+    border-radius:6px; background:#101116; font-family:inherit; font-size:.9em; white-space:nowrap;
+  }
+  .note{
+    border-left:4px solid var(--accent); background:rgba(201,162,39,.08);
+    padding:10px 14px; border-radius:0 10px 10px 0; margin:14px 0;
+  }
+  .warn{border-left-color:var(--danger); background:rgba(217,68,59,.09)}
+  .tip{border-left-color:var(--teal); background:rgba(46,168,160,.09)}
+  figure{margin:18px 0; text-align:center}
+  figure svg{max-width:100%; height:auto}
+  figcaption{color:var(--muted); font-size:13px; margin-top:6px}
+  table{border-collapse:collapse; width:100%; margin:12px 0}
+  th,td{border:1px solid var(--border); padding:8px 12px; text-align:left; vertical-align:top}
+  th{background:var(--panel-2); color:var(--accent-soft); white-space:nowrap}
+  .faction{display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:6px; vertical-align:-1px}
+  footer{margin-top:36px; text-align:center; color:var(--muted); font-size:14px}
+  footer a{color:var(--accent-soft)}
+  @media (max-width:640px){
+    body{font-size:15px}
+    section{padding:18px 16px 6px}
+    nav.toc ol{columns:1}
+    th{white-space:normal}
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+<header class="hero">
+  <p class="kicker">KEEPER'S MANUAL</p>
+  <h1>戦闘ボード<br><span class="gold">KP向け操作マニュアル</span></h1>
+  <p class="lead">クトゥルフ神話TRPGの戦闘を、盤面と駒で見せるためのページです。操作するのはKP（キーパー）1人だけ。PL（プレイヤー）は盤面を見るだけです。初めての方は、上から順に読めばそのまま使えます。</p>
+  <a class="cta" href="index.html">戦闘ボードを開く ▶</a>
+  <svg class="stars" viewBox="0 0 520 46" role="img" aria-label="星と月の飾り">
+    <defs>
+      <radialGradient id="moon" cx="38%" cy="35%" r="80%">
+        <stop offset="0%" stop-color="#f6e3a1"/><stop offset="100%" stop-color="#c9a227"/>
+      </radialGradient>
+    </defs>
+    <path d="M10 38 Q260 2 510 38" fill="none" stroke="#3a3e4b" stroke-width="1.5" stroke-dasharray="3 5"/>
+    <circle cx="260" cy="20" r="13" fill="url(#moon)"/>
+    <circle cx="268" cy="16" r="11" fill="#15161b"/>
+    <g fill="#e8cf7a">
+      <path d="M90 14 l2 5 5 2 -5 2 -2 5 -2 -5 -5 -2 5 -2z"/>
+      <path d="M160 26 l1.6 4 4 1.6 -4 1.6 -1.6 4 -1.6 -4 -4 -1.6 4 -1.6z"/>
+      <path d="M430 14 l2 5 5 2 -5 2 -2 5 -2 -5 -5 -2 5 -2z"/>
+      <path d="M362 26 l1.6 4 4 1.6 -4 1.6 -1.6 4 -1.6 -4 -4 -1.6 4 -1.6z"/>
+    </g>
+    <g fill="#9a9caa"><circle cx="50" cy="30" r="1.6"/><circle cx="205" cy="12" r="1.4"/><circle cx="318" cy="10" r="1.4"/><circle cx="475" cy="30" r="1.6"/></g>
+  </svg>
+</header>
+
+<nav class="toc" aria-label="目次">
+  <h2>目次</h2>
+  <ol>
+    <li><a href="#sample">まずサンプル戦闘で練習</a></li>
+    <li><a href="#flow">戦闘の流れ（フェーズ制）</a></li>
+    <li><a href="#attack">攻撃とダイス判定</a></li>
+    <li><a href="#pieces">駒の追加・編集・行動順</a></li>
+    <li><a href="#secret">秘匿駒とPL表示・PLロック</a></li>
+    <li><a href="#sync">PL同期（PLの端末に自動反映）</a></li>
+    <li><a href="#save">保存・復元と元に戻す</a></li>
+    <li><a href="#trouble">困ったとき</a></li>
+    <li><a href="#keys">キーボードショートカット</a></li>
+  </ol>
+</nav>
+
+<section id="sample">
+  <h2><span class="num">1</span>まずサンプル戦闘で練習</h2>
+  <p>いきなり本番の盤面を作る前に、練習用の盤面で一通り触ってみるのがおすすめです。探索者・敵・壁・隠れた敵などが最初から置いてあります。</p>
+  <ol class="steps">
+    <li>戦闘ボードを開き、右側一番上の<span class="btn-name">はじめに・操作ガイド</span>を開く。</li>
+    <li><span class="btn-name">サンプル戦闘を読み込む</span>を押す。今の盤面がある場合は、上書きしてよいか確認が出ます。</li>
+    <li>盤面の上に出ている大きなバー（フェーズバー）の指示通りに、駒を動かして攻撃してみる。</li>
+    <li>間違えても大丈夫です。右上の<span class="btn-name">↶ 元に戻す</span>でいつでも取り消せます。</li>
+  </ol>
+  <div class="note tip">サンプルを読み込む前の盤面も「元に戻す」で戻せます。安心して試してください。</div>
+</section>
+
+<section id="flow">
+  <h2><span class="num">2</span>戦闘の流れ（フェーズ制）</h2>
+  <p>このボードでは、1人のキャラクターの番（ターン）が<strong>「移動 → 行動 → 次のキャラ」</strong>の順で進みます。迷ったら、盤面の上の大きな<strong>フェーズバー</strong>を見てください。今がどちらのフェーズか、残りのポイントが大きく出ています。</p>
+  <figure>
+    <svg viewBox="0 0 640 120" role="img" aria-label="移動フェーズから行動フェーズ、次のキャラへ進む図">
+      <defs>
+        <linearGradient id="ph1" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#1d4a47"/><stop offset="100%" stop-color="#14322f"/></linearGradient>
+        <linearGradient id="ph2" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#5a4710"/><stop offset="100%" stop-color="#3d2f0a"/></linearGradient>
+        <linearGradient id="ph3" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#282b35"/><stop offset="100%" stop-color="#1f2129"/></linearGradient>
+      </defs>
+      <g font-family="inherit" text-anchor="middle">
+        <rect x="10" y="18" width="180" height="84" rx="14" fill="url(#ph1)" stroke="#2ea8a0" stroke-width="2"/>
+        <text x="100" y="52" fill="#e8e6e1" font-size="19" font-weight="bold">① 移動フェーズ</text>
+        <text x="100" y="80" fill="#9adcd6" font-size="15">移動ポイント 3マス</text>
+        <path d="M198 60 h34" stroke="#c9a227" stroke-width="3"/><path d="M232 60 l-10 -6 v12z" fill="#c9a227"/>
+        <rect x="242" y="18" width="180" height="84" rx="14" fill="url(#ph2)" stroke="#c9a227" stroke-width="2"/>
+        <text x="332" y="52" fill="#e8e6e1" font-size="19" font-weight="bold">② 行動フェーズ</text>
+        <text x="332" y="80" fill="#e8cf7a" font-size="15">行動ポイント 1回</text>
+        <path d="M430 60 h34" stroke="#c9a227" stroke-width="3"/><path d="M464 60 l-10 -6 v12z" fill="#c9a227"/>
+        <rect x="474" y="18" width="156" height="84" rx="14" fill="url(#ph3)" stroke="#3a3e4b" stroke-width="2"/>
+        <text x="552" y="52" fill="#e8e6e1" font-size="19" font-weight="bold">次のキャラ</text>
+        <text x="552" y="80" fill="#9a9caa" font-size="15">①から繰り返し</text>
+      </g>
+    </svg>
+    <figcaption>全員が終わるとラウンドが1つ進み、また先頭のキャラから始まります。</figcaption>
+  </figure>
+  <h3>① 移動フェーズ（3マスまで）</h3>
+  <ol class="steps">
+    <li>行動中の駒を選ぶと、届く範囲のマスが<strong>青緑色に光り、距離の数字</strong>が出ます。</li>
+    <li>行き先のマスをクリック（タップ）するか、駒をドラッグして離すと移動します。</li>
+    <li>合計3マスまでなら、1マスずつ分けて動いても、一気に3マス動いても構いません。移動しなくてもOKです。</li>
+    <li>終わったらフェーズバーの<span class="btn-name">移動を終える</span>を押します（<kbd>Space</kbd>キーでも可）。3マス使い切ると自動で行動フェーズへ進みます。</li>
+  </ol>
+  <figure>
+    <svg viewBox="0 0 360 360" role="img" aria-label="移動範囲の模式図。壁の向こうには行けない">
+      <defs>
+        <pattern id="grid" width="45" height="45" patternUnits="userSpaceOnUse">
+          <path d="M45 0 H0 V45" fill="none" stroke="#3a3e4b" stroke-width="1"/>
+        </pattern>
+      </defs>
+      <rect x="0" y="0" width="360" height="360" fill="#1a1c22"/>
+      <g fill="rgba(46,168,160,.30)" stroke="rgba(46,168,160,.8)">
+        <rect x="45" y="135" width="45" height="45"/><rect x="90" y="90" width="45" height="45"/>
+        <rect x="90" y="135" width="45" height="45"/><rect x="90" y="180" width="45" height="45"/>
+        <rect x="135" y="90" width="45" height="45"/><rect x="135" y="135" width="45" height="45"/>
+        <rect x="135" y="180" width="45" height="45"/><rect x="135" y="225" width="45" height="45"/>
+        <rect x="180" y="90" width="45" height="45"/><rect x="180" y="225" width="45" height="45"/>
+        <rect x="225" y="225" width="45" height="45"/><rect x="270" y="225" width="45" height="45"/>
+      </g>
+      <rect x="0" y="0" width="360" height="360" fill="url(#grid)"/>
+      <g fill="#4a4e5e" stroke="#6a6e82">
+        <rect x="180" y="135" width="45" height="45"/><rect x="225" y="135" width="45" height="45"/>
+        <rect x="270" y="135" width="45" height="45"/><rect x="180" y="180" width="45" height="45"/>
+        <rect x="225" y="180" width="45" height="45"/><rect x="270" y="180" width="45" height="45"/>
+      </g>
+      <g fill="#c9cbd6" font-size="15" text-anchor="middle" font-family="inherit">
+        <text x="67" y="163">3</text><text x="112" y="118">2</text><text x="112" y="163">1</text><text x="112" y="208">2</text>
+        <text x="157" y="118">1</text><text x="157" y="208">1</text><text x="157" y="253">2</text>
+        <text x="202" y="118">2</text><text x="202" y="253">3</text><text x="247" y="253">3</text>
+      </g>
+      <circle cx="157" cy="157" r="19" fill="#22334d" stroke="#4a8fe0" stroke-width="3"/>
+      <text x="157" y="163" fill="#e8e6e1" font-size="14" text-anchor="middle" font-family="inherit">探索</text>
+      <text x="247" y="165" fill="#e8e6e1" font-size="14" text-anchor="middle" font-family="inherit">壁</text>
+    </svg>
+    <figcaption>青緑のマスが移動できる範囲。数字はそこまでの距離です。壁（灰色）のマスには入れず、壁を回り込む距離で数えます。</figcaption>
+  </figure>
+  <ul>
+    <li><strong>壁</strong>は盤面の上のツールバーで<span class="btn-name">壁</span>を選んでマスをクリックすると置けます。移動範囲は壁を避ける道のりで自動計算されます。</li>
+    <li>駒ごとに移動力を変えたい場合は、駒の編集で「MOV」を設定します（空欄なら3マス）。</li>
+  </ul>
+  <h3>② 行動フェーズ（1回だけ）</h3>
+  <ol class="steps">
+    <li><strong>攻撃・技能判定・状態異常を付ける</strong>のどれか1回を行います。行うと自動で次のキャラへ進みます。</li>
+    <li>何もしない場合は<span class="btn-name">行動を終える</span>を押します。</li>
+  </ol>
+  <div class="note">HP・MP・SANの増減は「修正」扱いなので、どちらのフェーズでもポイントを使わずにできます。</div>
+</section>
+
+<section id="attack">
+  <h2><span class="num">3</span>攻撃とダイス判定</h2>
+  <h3>攻撃のやり方</h3>
+  <ol class="steps">
+    <li>行動フェーズで、行動中の駒を選ぶ（盤面下に操作バーが出ます）。</li>
+    <li>操作バーの<span class="btn-name">⚔ 攻撃</span>を押す（<kbd>A</kbd>キーでも可）。</li>
+    <li>攻撃したい相手の駒をクリックする。踏み込みと斬撃の演出が再生されます。</li>
+    <li>やめたくなったら <kbd>Esc</kbd> キーか、空きマスのクリックで中止できます。</li>
+  </ol>
+  <p>ダメージは、右側「駒の編集」の攻撃欄にあらかじめ入れておくと自動で相手のHPが減ります。</p>
+  <ul>
+    <li><strong>ダメージ（数値）</strong>：その数だけHPが減ります。0なら演出だけです。</li>
+    <li><strong>式</strong>：<code>1D6+1</code> のように入れると、対象を決めた瞬間にダイスを振ってHPに適用します（式が優先）。</li>
+  </ul>
+  <h3>技能判定（ダイス）</h3>
+  <ol class="steps">
+    <li>右側の「ダイス」パネルで、用途欄に技能名を入れる（任意。ログに残ります）。</li>
+    <li>技能値を入れ、ボーナス／ペナルティダイスがあれば選ぶ。</li>
+    <li><span class="btn-name">技能判定</span>を押す。クリティカル／イクストリーム／ハード／レギュラー／ファンブルの成功度が表示されます。</li>
+  </ol>
+  <p>普通のダイスも同じパネルで振れます。<span class="btn-name">1D100</span>ボタン、<code>1D6+2</code> のような式入力、よく使うダイスのボタンがあります。技能判定は行動ポイント1回を使います。</p>
+</section>
+
+<section id="pieces">
+  <h2><span class="num">4</span>駒の追加・編集・行動順</h2>
+  <h3>駒を追加する</h3>
+  <ol class="steps">
+    <li>右側「駒の追加」で名前・陣営・DEX・HP最大を入れて<span class="btn-name">追加</span>。</li>
+    <li>駒はDEXの高い順の位置に自動で入ります。盤面では名前の頭3文字が表示されます。</li>
+  </ol>
+  <p>陣営で駒の枠の色が変わります。</p>
+  <ul>
+    <li><span class="faction" style="background:#4a8fe0"></span>PC（青）　<span class="faction" style="background:#3fb27f"></span>NPC（緑）　<span class="faction" style="background:#d9443b"></span>敵（赤）　<span class="faction" style="background:#a07ad9"></span>その他（紫）</li>
+  </ul>
+  <h3>いあキャラから取り込む</h3>
+  <ol class="steps">
+    <li>いあキャラのキャラクターページで「ココフォリア駒出力」を押し、コピーする。</li>
+    <li>「駒の追加」の下の入力欄に貼り付けて<span class="btn-name">取り込み</span>を押す。</li>
+    <li>名前・DEX・HP/MP/SAN・駒画像が反映されます。同じキャラをもう一度取り込むときは、上書き／スキップ／別駒追加を選べます。</li>
+  </ol>
+  <h3>駒を編集する</h3>
+  <p>盤面か行動順で駒を選ぶと、右側「駒の編集」で名前・陣営・DEX・HP/MP/SAN・メモなどを直せます。よく使う増減は盤面下の操作バーからもできます（HP±5／±1、MP・SAN±1）。</p>
+  <ul>
+    <li><strong>状態異常</strong>：操作バーの<span class="btn-name">状態</span>から、毒・気絶などのプリセットか自由入力で付けられます。残りラウンド数を入れると、ラウンドが進むごとに自動で減り、切れたらお知らせします。付ける行為は行動ポイント1回を使います。</li>
+    <li><strong>大きさ・向き</strong>：大型の敵は1×1〜4×4マスまで、向きの矢印も付けられます。</li>
+    <li><strong>画像</strong>：駒画像URLか画像ファイルで見た目を差し替えられます。未指定なら名前の頭文字が出ます。</li>
+  </ul>
+  <h3>行動順</h3>
+  <ul>
+    <li>DEXの高い順に並びます。<span class="btn-name">DEX順に並べ替え</span>で再整列、▲▼で1つずつ入れ替えもできます。DEXが同じ駒には「DEX同値」と表示されます。</li>
+    <li><strong>待機</strong>：そのキャラの番を後回しにして、行動順の末尾へ送ります。</li>
+    <li><strong>HP0は行動不能</strong>として自動で飛ばされます（行動順パネルのチェックでオフにもできます）。HPが回復すれば戻ります。</li>
+    <li><strong>除外</strong>：駒を消さずに一時的に外します。「復帰」で元の位置に戻ります。<strong>削除</strong>は確認のあと消えますが、どちらも「元に戻す」で取り消せます。</li>
+  </ul>
+</section>
+
+<section id="secret">
+  <h2><span class="num">5</span>秘匿駒とPL表示・PLロック</h2>
+  <p>待ち伏せの敵など、PLに見せたくないものは隠せます。</p>
+  <ul>
+    <li><strong>隠蔽</strong>：駒の編集で「隠蔽」にチェック。KP画面では半透明で見えますが、PL側には名前も含めて一切出ません。</li>
+    <li><strong>マスク</strong>：ツールバーの<span class="btn-name">マスク塗る</span>でマスを塗ると、その下がPL側では黒塗りになります。部屋の奥を隠すときに便利です。</li>
+    <li>除外中の駒もPL側には出ません。敵のHPもPL側には表示されません。</li>
+  </ul>
+  <h3>PL表示（画面共有用）</h3>
+  <ol class="steps">
+    <li>右上の<span class="btn-name">KP表示中</span>を押すとPL表示（見るだけ）に切り替わります。</li>
+    <li>KP表示に戻るときは、誤って秘匿が映らないよう確認（解除コード設定済みならコード入力）が出ます。</li>
+  </ol>
+  <h3>PLロック（PL用リンク）</h3>
+  <p>PLにリンクを渡して自分の端末で見てもらう場合は、PL表示に固定されたリンクを使います。</p>
+  <ol class="steps">
+    <li>右側下部「PL用リンク」パネルで、解除コード（KPだけが知る言葉、4文字以上）を入れる。</li>
+    <li><span class="btn-name">PL用リンクを作ってコピー</span>を押し、リンクをPLに渡す。</li>
+    <li>そのリンクで開くとPL表示に固定され、KP表示への切り替えボタン自体が出ません。再読み込みしても固定は続きます。</li>
+    <li>固定を外すときは、画面上部の小さい<span class="btn-name">KPの方はこちら</span>から解除コードを入れます。</li>
+  </ol>
+  <div class="note warn">これは「うっかり・好奇心でKP表示に戻せない」ための仕組みです。ページの仕組みを本気で調べれば外すことは技術的に可能なので、絶対に知られたくない情報の防御には使わないでください。解除コードは長めの言葉がおすすめです。</div>
+</section>
+
+<section id="sync">
+  <h2><span class="num">6</span>PL同期（PLの端末に自動反映）</h2>
+  <p>将棋・チェスのように、KPが駒を動かすとPLの端末の盤面が自動で更新されます。PLはリンクを開くだけで、操作も再読み込みも不要です。移動や攻撃の演出もPL側で再生されます。</p>
+  <figure>
+    <svg viewBox="0 0 640 130" role="img" aria-label="KPの操作がPLの端末に自動反映される図">
+      <defs>
+        <linearGradient id="scr" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#282b35"/><stop offset="100%" stop-color="#1a1c22"/></linearGradient>
+      </defs>
+      <g font-family="inherit">
+        <rect x="20" y="15" width="170" height="100" rx="10" fill="url(#scr)" stroke="#c9a227" stroke-width="2"/>
+        <g stroke="#3a3e4b"><path d="M62 15v100M105 15v100M147 15v100M20 48h170M20 82h170"/></g>
+        <circle cx="84" cy="65" r="13" fill="#22334d" stroke="#4a8fe0" stroke-width="2.5"/>
+        <text x="105" y="132" fill="#e8cf7a" font-size="14" text-anchor="middle"></text>
+        <text x="105" y="10" fill="#e8cf7a" font-size="14" text-anchor="middle"></text>
+        <path d="M205 65 h150" stroke="#2ea8a0" stroke-width="3" stroke-dasharray="7 6"/>
+        <path d="M355 65 l-12 -7 v14z" fill="#2ea8a0"/>
+        <text x="280" y="48" fill="#9adcd6" font-size="15" text-anchor="middle">約3秒ごとに自動更新</text>
+        <rect x="450" y="15" width="170" height="100" rx="10" fill="url(#scr)" stroke="#4a8fe0" stroke-width="2"/>
+        <g stroke="#3a3e4b"><path d="M492 15v100M535 15v100M577 15v100M450 48h170M450 82h170"/></g>
+        <circle cx="514" cy="65" r="13" fill="#22334d" stroke="#4a8fe0" stroke-width="2.5"/>
+        <text x="105" y="128" fill="#e8cf7a" font-size="15" text-anchor="middle">KPの画面</text>
+        <text x="535" y="128" fill="#9fc4f2" font-size="15" text-anchor="middle">PLの画面</text>
+      </g>
+    </svg>
+    <figcaption>中継の仕組みは設置済みです。KPがURLなどを入力する必要はありません。</figcaption>
+  </figure>
+  <ol class="steps">
+    <li>右側下部「PL同期」パネルを開く。部屋コード（卓の合言葉）は自動で入っています。</li>
+    <li><span class="btn-name">同期ON</span>にチェックを入れる。操作のたびにPLへ送信され、上部に「PL同期ON: 送信済み」と出ます。</li>
+    <li><span class="btn-name">PL同期リンクを作ってコピー</span>を押し、リンクをPLに渡す（解除コードの設定が必要です。前の章を参照）。</li>
+    <li>PL側の上部に「PL同期中」と出ていれば接続できています。あとは普通に操作するだけです。</li>
+    <li>止めるときは<span class="btn-name">同期ON</span>のチェックを外します。</li>
+  </ol>
+  <ul>
+    <li>秘匿駒（隠蔽・マスク下・除外中）の名前・位置・数値・メモと、ログはPL側へ送られません。行動順では「？？？」とだけ出ます。</li>
+    <li>部屋コードを知っている人はその卓の盤面を見られるので、リンクと部屋コードはPL以外に配らないでください。</li>
+  </ul>
+</section>
+
+<section id="save">
+  <h2><span class="num">7</span>保存・復元と元に戻す</h2>
+  <ul>
+    <li><strong>自動保存</strong>：操作のたびにこのブラウザへ自動保存され、次回開くと続きから再開できます。直近5世代の控えも残り、「盤面設定」の「自動バックアップから復元」で戻せます。</li>
+    <li><strong>ファイル保存</strong>：右上の<span class="btn-name">保存</span>で戦闘データをJSONファイルに書き出し、<span class="btn-name">読込</span>で読み込めます。大事な場面や、別の端末へ移すときはこちらを使ってください。</li>
+    <li><strong>元に戻す／やり直す</strong>：右上のボタンか <kbd>Ctrl+Z</kbd>／<kbd>Ctrl+Shift+Z</kbd>。最大100回分まで、再読み込み後も取り消せます。</li>
+  </ul>
+  <div class="note">自動保存はブラウザ・端末ごとです。ブラウザのデータを消すと消えてしまうので、セッションの区切りではJSONファイルも書き出しておくと安心です。</div>
+</section>
+
+<section id="trouble">
+  <h2><span class="num">8</span>困ったとき</h2>
+  <table>
+    <tr><th>症状</th><th>対処</th></tr>
+    <tr>
+      <td>駒が動かせない／攻撃できない</td>
+      <td>画面上部に理由が出ます。多くは「今は行動フェーズ」「行動中以外の駒」など、フェーズの順番が原因です。フェーズバーで今のフェーズを確認してください。</td>
+    </tr>
+    <tr>
+      <td>順番を無視して自由に直したい</td>
+      <td>フェーズバーの「フェーズ制」のチェックを外すと、誰でもいつでも移動・攻撃できる自由操作になります。終わったら戻してください。</td>
+    </tr>
+    <tr>
+      <td>駒を範囲外・壁の中に置きたい（修正用）</td>
+      <td>ツールバーの「移動制限なし（修正用）」にチェックを入れると、ポイントや壁を無視して置けます。ドラッグ中に <kbd>Shift</kbd> キーを押す方法もあります。</td>
+    </tr>
+    <tr>
+      <td>PL側が「接続待ち」のまま</td>
+      <td>KP側で「同期ON」になっているか、PLに渡したリンクが最新のものか確認してください。KPが何か操作すると盤面が送られます。</td>
+    </tr>
+    <tr>
+      <td>PL表示から戻れない</td>
+      <td>画面上部の<span class="btn-name">KPの方はこちら</span>から解除コードを入れてください。コードを忘れた場合は、そのブラウザでは固定が外せません（別のブラウザで開き直してください）。</td>
+    </tr>
+    <tr>
+      <td>間違えた・消してしまった</td>
+      <td>まず<span class="btn-name">↶ 元に戻す</span>。それでも戻らなければ「盤面設定」の自動バックアップ（5世代）から復元できます。</td>
+    </tr>
+    <tr>
+      <td>画面が古いまま／ボタンが反応しない</td>
+      <td><kbd>Ctrl+Shift+R</kbd> で再読み込みしてください。版が一致しない旨の表示が出ている場合も同じです。</td>
+    </tr>
+  </table>
+</section>
+
+<section id="keys">
+  <h2><span class="num">9</span>キーボードショートカット</h2>
+  <table>
+    <tr><th>キー</th><th>はたらき</th></tr>
+    <tr><td><kbd>Space</kbd> / <kbd>Enter</kbd></td><td>フェーズを進める（移動→行動→次のキャラ）</td></tr>
+    <tr><td><kbd>A</kbd></td><td>攻撃開始（行動フェーズのみ）。あとは対象の駒をクリック</td></tr>
+    <tr><td><kbd>Esc</kbd></td><td>攻撃の対象選択を中止／駒の選択を解除</td></tr>
+    <tr><td><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd></td><td>行動中の駒を1マス移動（移動フェーズのみ、1マスごとにポイント消費）</td></tr>
+    <tr><td><kbd>Ctrl+Z</kbd></td><td>元に戻す</td></tr>
+    <tr><td><kbd>Ctrl+Shift+Z</kbd> / <kbd>Ctrl+Y</kbd></td><td>やり直す</td></tr>
+  </table>
+  <p>名前や数値を入力している間は、ショートカットは働きません。PL表示では操作系のキーは無効です（<kbd>Esc</kbd>の中止のみ）。</p>
+</section>
+
+<footer>
+  <p><a href="index.html">← 戦闘ボードに戻る</a></p>
+  <p>このマニュアルは戦闘ボードの現行仕様に合わせて書かれています。ルールブックの本文や数値表は含みません。</p>
+</footer>
+</div>
+</body>
+</html>

@@ -313,3 +313,28 @@ test('フェーズ制: フェーズバー・進行ボタン・ガイドのサイ
   assert.ok(css.includes('body.mode-pl .phase-bar .kp-only'));
   assert.ok(css.includes('.phase-bar'));
 });
+
+test('KP向け操作マニュアル howto.html があり、戦闘ページから新規タブで開ける', () => {
+  const howtoPath = path.join(ROOT, 'howto.html');
+  assert.ok(fs.existsSync(howtoPath), 'howto.html が存在する');
+  const howto = read('howto.html');
+  // 上部バーとガイドパネルの両方からリンク、新規タブ
+  const links = [...html.matchAll(/<a[^>]*href="howto\.html"[^>]*>/g)];
+  assert.ok(links.length >= 2, 'howto.html へのリンクが2か所以上');
+  links.forEach((m) => assert.match(m[0], /target="_blank"/));
+  assert.match(html, /class="btn btn-howto kp-only" href="howto\.html"/);
+  assert.ok(css.includes('.btn-howto'));
+  // 目次と主要セクション
+  for (const id of ['sample', 'flow', 'attack', 'pieces', 'secret', 'sync', 'save', 'trouble', 'keys']) {
+    assert.ok(howto.includes('id="' + id + '"'), id);
+    assert.ok(howto.includes('href="#' + id + '"'), '目次リンク ' + id);
+  }
+  for (const word of ['サンプル戦闘', '移動フェーズ', '行動フェーズ', 'いあキャラ', 'PL同期', '接続待ち', 'キーボードショートカット']) {
+    assert.ok(howto.includes(word), word);
+  }
+  // 戦闘ページへ戻るリンク、外部依存なし、レスポンシブ
+  assert.ok(howto.includes('href="index.html"'));
+  assert.doesNotMatch(howto, /(?:src|href)="(?:https?:)?\/\//i);
+  assert.match(howto, /name="viewport"/);
+  assert.match(howto, /@media \(max-width:640px\)/);
+});

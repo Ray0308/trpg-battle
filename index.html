@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-11">
+  <meta name="app-version" content="20261230-12">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-11">
+  <link rel="stylesheet" href="style.css?v=20261230-12">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -24,6 +24,7 @@
       <input type="file" id="file-json" accept="application/json,.json" hidden>
       <label class="inline anim-toggle" title="移動スライド・攻撃演出などのアニメーション"><input type="checkbox" id="anim-toggle" checked> アニメ</label>
       <button type="button" class="btn btn-mode" id="btn-view-toggle" title="KP表示とPL表示を切り替える">KP表示中</button>
+      <a class="btn btn-howto kp-only" href="howto.html" target="_blank" rel="noopener" title="KP向け操作マニュアルを新しいタブで開く">📖 操作マニュアル</a>
       <span class="pill pill-lock" id="pl-lock-badge" hidden>🔒 PL表示（固定）</span>
       <span class="pill pill-sync" id="sync-status" hidden></span>
       <button type="button" class="btn btn-sm btn-unlock" id="btn-unlock" title="KP用の解除コードを入力して固定を外す" hidden>KPの方はこちら</button>
@@ -119,7 +120,7 @@
       <details class="panel" id="guide-panel">
         <summary>はじめに・操作ガイド</summary>
         <div class="panel-body guide-body">
-          <p>初めての方は、まずサンプル戦闘で触ってみてください。</p>
+          <p>初めての方は、まずサンプル戦闘で触ってみてください。詳しい使い方は<a href="howto.html" target="_blank" rel="noopener">KP向け操作マニュアル</a>にまとめています。</p>
           <div class="row-actions kp-only">
             <button type="button" class="btn btn-primary" id="btn-sample" title="探索者と敵のサンプル盤面を読み込みます">サンプル戦闘を読み込む</button>
           </div>
@@ -447,7 +448,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-11"></script>
-  <script src="app.js?v=20261230-11"></script>
+  <script src="battle-core.js?v=20261230-12"></script>
+  <script src="app.js?v=20261230-12"></script>
 </body>
 </html>
