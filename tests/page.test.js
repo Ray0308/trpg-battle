@@ -42,8 +42,9 @@ test('外部 CDN・外部リソースに依存しない', () => {
 });
 
 test('PL同期: パネル・状態表示・ガイド・GASコードの導線がある', () => {
-  for (const id of ['sync-panel', 'sync-gas-url', 'sync-room', 'sync-enabled', 'btn-sync-room-gen',
-    'btn-pl-sync-link', 'pl-sync-link-out', 'sync-status', 'sync-note']) {
+  for (const id of ['sync-panel', 'sync-gas-url', 'sync-room', 'btn-sync-start', 'btn-sync-end',
+    'btn-sync-room-gen', 'btn-pl-sync-link', 'pl-sync-link-out', 'sync-status', 'sync-note',
+    'pl-session-note', 'btn-pl-reconnect']) {
     assert.ok(html.includes('id="' + id + '"'), id);
   }
   assert.ok(html.includes('PL同期（PLの端末に自動反映）'));
@@ -56,7 +57,7 @@ test('PL同期: パネル・状態表示・ガイド・GASコードの導線が�
   // KP送信・PLポーリング・失敗警告・接続待ち
   assert.ok(appJs.includes('C.buildSyncPayload(state'));
   assert.ok(appJs.includes('scheduleSyncPush'));
-  assert.ok(appJs.includes('C.SYNC_POLL_MS'));
+  assert.ok(appJs.includes('C.syncPollDelayMs'), 'PLポーリング間隔と自動停止');
   assert.ok(appJs.includes('接続待ち'));
   assert.ok(appJs.includes('送信に失敗'));
   // PLで受け取った状態を自動保存に書かない
@@ -69,6 +70,14 @@ test('PL同期: パネル・状態表示・ガイド・GASコードの導線が�
   assert.ok(html.includes('id="tab-warning"'), '2タブ警告');
   assert.ok(appJs.includes('fetchWithTimeout'), 'fetchタイムアウト');
   assert.ok(appJs.includes('syncRetryDelayMs'), '送信失敗の自動再送');
+  // セッション開始/終了の明示化: 終了送信・PL終了受信・再接続
+  assert.ok(html.includes('セッション開始（同期ON）'));
+  assert.ok(html.includes('セッション終了'));
+  assert.ok(appJs.includes('C.buildSyncEndPayload()'), '終了ペイロード送信');
+  assert.ok(appJs.includes('C.isSyncEndPayload(json.data)'), 'PL終了受信');
+  assert.ok(appJs.includes('セッションは終了しました'));
+  assert.ok(appJs.includes('reconnectPlSync'), 'PL再接続');
+  assert.ok(appJs.includes('PL側の盤面表示も終了し'), '終了時の確認ダイアログ');
 });
 
 test('app.js が参照する要素 ID がすべて index.html に存在し、ID が重複しない', () => {

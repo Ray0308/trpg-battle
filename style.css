@@ -892,3 +892,16 @@ body.mode-pl .phase-bar .kp-only { display: none !important; }
 .board-empty-title { font-size: 17px; font-weight: bold; color: var(--accent); margin: 0 0 4px; }
 .board-empty-actions { justify-content: center; margin-top: 10px; }
 .board-empty-actions .btn { padding: 8px 18px; font-size: 14px; }
+.session-note {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  background: linear-gradient(160deg, rgba(201, 162, 39, .18), rgba(74, 143, 224, .12));
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+  color: #f0dfae;
+  font-size: 14px;
+  padding: 8px 12px;
+}
+.session-note[hidden] { display: none; }

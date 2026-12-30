@@ -1301,6 +1301,11 @@
 
   var SYNC_FORMAT = 'trpg-battle-pl-sync';
   var SYNC_POLL_MS = 3000;
+  // PL側: 更新が無いまま開きっぱなしでも中継先を叩き続けないための段階。
+  // 5分更新なしで15秒間隔、15分で60秒間隔、30分で自動停止 (再接続ボタン表示)。
+  var SYNC_IDLE_SLOW_MS = 5 * 60 * 1000;
+  var SYNC_IDLE_SLOWER_MS = 15 * 60 * 1000;
+  var SYNC_IDLE_STOP_MS = 30 * 60 * 1000;
   var SYNC_FETCH_TIMEOUT_MS = 10000;
   // GAS側の保存上限 (20チャンク×45000文字) に余裕を持たせた送信上限。
   var SYNC_MAX_PAYLOAD_CHARS = 880000;
@@ -1354,6 +1359,18 @@
   function syncRetryDelayMs(failures) {
     var n = typeof failures === 'number' && failures > 0 ? Math.floor(failures) : 1;
     return Math.min(30000, 2000 * Math.pow(2, n - 1));
+  }
+
+  /**
+   * PL側ポーリング間隔。最後に盤面が更新されてからの経過 (idleMs) で決める。
+   * SYNC_IDLE_STOP_MS 以上更新がなければ null = 自動停止 (無限同期しない)。
+   */
+  function syncPollDelayMs(idleMs) {
+    var idle = typeof idleMs === 'number' && idleMs > 0 ? idleMs : 0;
+    if (idle >= SYNC_IDLE_STOP_MS) return null;
+    if (idle >= SYNC_IDLE_SLOWER_MS) return 60000;
+    if (idle >= SYNC_IDLE_SLOW_MS) return 15000;
+    return SYNC_POLL_MS;
   }
 
   /** 同期ペイロードの大きさ (文字数)。上限判定用。 */
@@ -1473,14 +1490,41 @@
     return {
       format: SYNC_FORMAT,
       version: 1,
+      session: 'live',
       sentAt: typeof o.sentAt === 'number' ? o.sentAt : Date.now(),
       state: buildPlSyncState(state),
       attack: attack
     };
   }
 
+  /**
+   * セッション終了ペイロード。盤面データは含めず、終了フラグだけを部屋に残す
+   * (終了後も盤面・秘匿が中継先に残り続けないようにするため)。
+   * PL側はこれを受けたら「セッションは終了しました」を表示して取得を止める。
+   */
+  function buildSyncEndPayload(opts) {
+    var o = opts || {};
+    return {
+      format: SYNC_FORMAT,
+      version: 1,
+      session: 'ended',
+      sentAt: typeof o.sentAt === 'number' ? o.sentAt : Date.now(),
+      state: null,
+      attack: null
+    };
+  }
+
+  /** 受信データがセッション終了の知らせか。 */
+  function isSyncEndPayload(raw) {
+    return !!(raw && typeof raw === 'object' && raw.format === SYNC_FORMAT && raw.session === 'ended');
+  }
+
   /** 受信ペイロードが同期データとして妥当か。妥当なら正規化済み状態を返す。 */
   function parseSyncPayload(raw) {
+    if (isSyncEndPayload(raw)) {
+      return { ended: true, state: null, attack: null,
+        sentAt: typeof raw.sentAt === 'number' ? raw.sentAt : null };
+    }
     if (!raw || typeof raw !== 'object' || raw.format !== SYNC_FORMAT || !raw.state) return null;
     var st;
     try { st = normalizeState(raw.state); } catch (e) { return null; }
@@ -1490,7 +1534,7 @@
       attack = { fromId: raw.attack.fromId, toId: raw.attack.toId,
         damage: toInt(raw.attack.damage, 0, 0, LIMITS.maxStat) };
     }
-    return { state: st, attack: attack, sentAt: typeof raw.sentAt === 'number' ? raw.sentAt : null };
+    return { ended: false, state: st, attack: attack, sentAt: typeof raw.sentAt === 'number' ? raw.sentAt : null };
   }
 
   /**
@@ -1599,6 +1643,7 @@
     adjustStat: adjustStat,
     SYNC_FORMAT: SYNC_FORMAT,
     SYNC_POLL_MS: SYNC_POLL_MS,
+    SYNC_IDLE_STOP_MS: SYNC_IDLE_STOP_MS,
     DEFAULT_GAS_URL: DEFAULT_GAS_URL,
     isValidRoomCode: isValidRoomCode,
     genRoomCode: genRoomCode,
@@ -1607,6 +1652,9 @@
     buildPlSyncLink: buildPlSyncLink,
     buildPlSyncState: buildPlSyncState,
     buildSyncPayload: buildSyncPayload,
+    buildSyncEndPayload: buildSyncEndPayload,
+    isSyncEndPayload: isSyncEndPayload,
+    syncPollDelayMs: syncPollDelayMs,
     parseSyncPayload: parseSyncPayload,
     shouldApplySync: shouldApplySync,
     SYNC_FETCH_TIMEOUT_MS: SYNC_FETCH_TIMEOUT_MS,

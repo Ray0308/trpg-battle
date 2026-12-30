@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-14">
+  <meta name="app-version" content="20261230-15">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-14">
+  <link rel="stylesheet" href="style.css?v=20261230-15">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -31,6 +31,10 @@
     <div class="status-msg" id="status-msg" role="status" aria-live="polite"></div>
     <div class="tab-warning" id="tab-warning" role="alert" hidden>⚠ 別のタブでもこのページが開いています。両方で操作すると保存が上書きし合うため、片方を閉じてください。</div>
     <div class="tab-warning" id="pl-link-error" role="alert" hidden>リンクが正しくありません。KPに新しいリンクをもらってください。</div>
+    <div class="session-note" id="pl-session-note" role="status" hidden>
+      <span id="pl-session-note-text"></span>
+      <button type="button" class="btn btn-sm" id="btn-pl-reconnect">再接続</button>
+    </div>
   </header>
 
   <main class="layout">
@@ -156,8 +160,8 @@
           <h3>PL同期（PLの端末に自動反映）</h3>
           <ul>
             <li>将棋・チェスのように、KPが駒を動かすとPLの端末の盤面が自動で更新されます（約3秒ごと）。PLはリンクを開くだけで、操作もリロードも不要です。</li>
-            <li>KPは右側下部の「PL同期」パネルで「同期ON」にして、「PL同期リンク」をPLに渡すだけです（部屋コードは自動で入っています）。秘匿駒（隠蔽・マスク下・除外中）の名前・位置・数値はPL側へ送られません。</li>
-            <li>PL側の上部に「PL同期中」と出ていれば接続できています。「接続待ち」のままなら、KP側で同期がONか、リンクが正しいか確認してください。</li>
+            <li>KPは右側下部の「PL同期」パネルで「セッション開始」を押して、「PL同期リンク」をPLに渡すだけです（部屋コードは自動で入っています）。終わったら「セッション終了」を押してください。秘匿駒（隠蔽・マスク下・除外中）の名前・位置・数値はPL側へ送られません。</li>
+            <li>PL側の上部に「PL同期中」と出ていれば接続できています。「接続待ち」のままなら、KP側でセッションが開始されているか、リンクが正しいか確認してください。</li>
           </ul>
           <h3>保存</h3>
           <ul>
@@ -373,15 +377,18 @@
       <details class="panel kp-only" id="sync-panel">
         <summary>PL同期（PLの端末に自動反映）</summary>
         <div class="panel-body">
-          <p class="note">KPが操作すると、PLの端末の盤面が自動で更新されます（約3秒ごと）。秘匿駒の名前・位置・数値は送られません。「同期ON」にしてPL同期リンクを渡すだけです。</p>
+          <p class="note">「セッション開始」を押すと、KPが操作するたびにPLの端末の盤面が自動で更新されます（約3秒ごと）。秘匿駒の名前・位置・数値は送られません。終わったら「セッション終了」を押してください（PL側の盤面表示も終了し、中継先の盤面データも消えます）。</p>
           <label class="block">部屋コード（卓の合言葉。自動生成済み。PL以外に配らない）
             <input type="text" id="sync-room" autocomplete="off" spellcheck="false" maxlength="64" placeholder="例: Ab3dEf7h">
           </label>
           <div class="row-actions">
             <button type="button" class="btn btn-sm" id="btn-sync-room-gen">部屋コードを自動生成</button>
-            <label class="inline"><input type="checkbox" id="sync-enabled"> 同期ON（操作のたびにPLへ送信）</label>
           </div>
-          <p class="note" id="sync-note">同期OFFの間は従来通りこの端末だけで動きます。</p>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-sync-start">セッション開始（同期ON）</button>
+            <button type="button" class="btn btn-sm" id="btn-sync-end">セッション終了</button>
+          </div>
+          <p class="note" id="sync-note">セッションを開始していない間は、この端末だけで動きます。</p>
           <label class="block">解除コード（KPだけが知る言葉。4文字以上。PLがKP表示に戻れないようにするため）
             <input type="password" id="pl-lock-code-sync" autocomplete="off" placeholder="例: ひみつのことば">
           </label>
@@ -460,7 +467,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-14"></script>
-  <script src="app.js?v=20261230-14"></script>
+  <script src="battle-core.js?v=20261230-15"></script>
+  <script src="app.js?v=20261230-15"></script>
 </body>
 </html>

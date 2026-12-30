@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-14';
+  var APP_VERSION = '20261230-15';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -2035,6 +2035,10 @@
   var syncPushFailures = 0;
   var syncRetryTimer = null;
   var syncParams = { room: null, gas: null, roomInvalid: false }; // PLリンクから読んだ同期指定
+  var syncEndPending = false; // KP: 送信中の盤面送信が終わったら終了を送る
+  var syncSessionEnded = false; // PL: 終了を受信済み (取得を止める)
+  var syncIdleStopped = false; // PL: 更新なし30分で自動停止済み (再接続ボタン表示)
+  var syncLastChangeAt = 0; // PL: 最後に盤面が更新された時刻 (自動停止判定用)
 
   /** タイムアウト付きfetch。応答が無いまま固まらないようにする。 */
   function fetchWithTimeout(url, opts) {
@@ -2082,12 +2086,14 @@
     if (url) url.value = settings.sync.gasUrl || '';
     var room = byId('sync-room');
     if (room) room.value = settings.sync.room || '';
-    var en = byId('sync-enabled');
-    if (en) en.checked = settings.sync.enabled === true;
-    if (plSyncActive()) setSyncStatus('PL同期: 接続待ち…', 'wait');
-    else if (syncPushEnabled()) setSyncStatus('PL同期ON: 部屋 ' + settings.sync.room);
+    var startBtn = byId('btn-sync-start');
+    var endBtn = byId('btn-sync-end');
+    if (startBtn) startBtn.disabled = settings.sync.enabled === true;
+    if (endBtn) endBtn.disabled = settings.sync.enabled !== true;
+    if (plSyncActive() && !syncSessionEnded && !syncIdleStopped) setSyncStatus('PL同期: 接続待ち…', 'wait');
+    else if (syncPushEnabled()) setSyncStatus('セッション開始中: 部屋 ' + settings.sync.room);
     else if (!isPL() && settings.sync.enabled) setSyncStatus('PL同期: 部屋コードを確認してください', 'wait');
-    else setSyncStatus(null);
+    else if (!isPL()) setSyncStatus(null);
   }
 
   function scheduleSyncPush() {
@@ -2118,7 +2124,7 @@
     }).then(function (res) { return res.json(); }).then(function (json) {
       if (!json || json.ok !== true) throw new Error('save_failed');
       syncPushFailures = 0;
-      setSyncStatus('PL同期ON: 送信済み ' + new Date().toLocaleTimeString('ja-JP'));
+      setSyncStatus('セッション開始中: 送信済み ' + new Date().toLocaleTimeString('ja-JP'));
     }).catch(function () {
       // 次の操作を待たず、間隔を空けながら自動で再送する (最新盤面を送り直す)。
       syncPushFailures += 1;
@@ -2132,13 +2138,44 @@
       }, C.syncRetryDelayMs(syncPushFailures));
     }).then(function () {
       syncPushInFlight = false;
+      if (syncEndPending) { syncEndPending = false; sendSyncEnd(); return; }
       if (syncPushQueued) { syncPushQueued = false; scheduleSyncPush(); }
+    });
+  }
+
+  /**
+   * KP: セッション終了を部屋へ送る。盤面データは終了フラグで上書きされ、
+   * 中継先に残らない。失敗したらセッション開始中のままにして再試行できるようにする。
+   */
+  function sendSyncEnd() {
+    clearTimeout(syncPushTimer);
+    clearTimeout(syncRetryTimer);
+    syncPushQueued = false;
+    syncAttackEvent = null;
+    fetchWithTimeout(effectiveGasUrl(), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'save', room: settings.sync.room, data: C.buildSyncEndPayload() })
+    }).then(function (res) { return res.json(); }).then(function (json) {
+      if (!json || json.ok !== true) throw new Error('save_failed');
+      settings.sync.enabled = false;
+      syncPushFailures = 0;
+      saveSettings();
+      renderSyncForm();
+      setSyncStatus(null);
+      var note = byId('sync-note');
+      if (note) note.textContent = 'セッションを終了しました。再開するときは「セッション開始」を押してください（同じ部屋コードで再開できます）。';
+      showStatus('セッションを終了しました。PL側の盤面表示も終了し、中継先の盤面データは消えました。');
+    }).catch(function () {
+      renderSyncForm();
+      setSyncStatus('⚠ セッション終了の送信に失敗しています', 'error');
+      showStatus('⚠ セッション終了を送れませんでした。セッションは開始中のままです。通信環境を確認して、もう一度「セッション終了」を押してください。', true, true);
     });
   }
 
   function applySyncedPayload(raw) {
     var parsed = C.parseSyncPayload(raw);
-    if (!parsed) return false;
+    if (!parsed || parsed.ended) return false;
     var prevVisual = captureVisual(state);
     state = parsed.state;
     syncedStateActive = true; // 以後この状態は保存・履歴・操作の対象にしない
@@ -2151,34 +2188,65 @@
     return true;
   }
 
+  /** PL: 終了・自動停止などの案内帯を出す/消す。再接続ボタン付き。 */
+  function setPlSessionNote(text) {
+    var box = byId('pl-session-note');
+    var label = byId('pl-session-note-text');
+    if (!box || !label) return;
+    if (!text) { box.hidden = true; label.textContent = ''; return; }
+    label.textContent = text;
+    box.hidden = false;
+  }
+
   function pollSync() {
-    if (!plSyncActive()) { syncPolling = false; return; }
+    if (!plSyncActive() || syncSessionEnded || syncIdleStopped) { syncPolling = false; return; }
     syncPolling = true;
     var url = syncParams.gas + '?action=load&room=' + encodeURIComponent(syncParams.room);
     fetchWithTimeout(url).then(function (res) { return res.json(); }).then(function (json) {
       if (!json || json.ok !== true) throw new Error('load_failed');
       if (!json.data) {
-        // 部屋が空 (中継先の作り直し等)。巻き戻りに追従できるよう控えを合わせる。
+        // 部屋が空 = まだセッションが開始されていない (または中継先の作り直し)。
         syncLastRevision = typeof json.revision === 'number' ? json.revision : 0;
         syncLastUpdatedAt = json.updatedAt || null;
-        setSyncStatus('PL同期: 接続待ち…（KPが同期ONで操作すると盤面が出ます）', 'wait');
+        setSyncStatus('PL同期: 接続待ち…（セッションはまだ開始されていません）', 'wait');
+        return;
+      }
+      if (C.isSyncEndPayload(json.data)) {
+        // セッション終了。最後の盤面は残したまま案内を重ね、取得を止める (無限同期しない)。
+        syncLastRevision = json.revision;
+        syncLastUpdatedAt = json.updatedAt || null;
+        syncSessionEnded = true;
+        setSyncStatus('セッションは終了しました');
+        setPlSessionNote('セッションは終了しました。KPが再開したら「再接続」を押してください。');
+        showStatus('セッションは終了しました。');
         return;
       }
       if (C.shouldApplySync(syncLastRevision, json.revision, syncLastUpdatedAt, json.updatedAt)) {
         syncLastRevision = json.revision;
         syncLastUpdatedAt = json.updatedAt || null;
         if (applySyncedPayload(json.data)) {
+          syncLastChangeAt = Date.now();
+          setPlSessionNote(null);
           setSyncStatus('PL同期中: 最終更新 ' + new Date().toLocaleTimeString('ja-JP'));
           return;
         }
       }
       if (syncLastRevision > 0) setSyncStatus('PL同期中: 最終更新 ' + new Date().toLocaleTimeString('ja-JP'));
-      else setSyncStatus('PL同期: 接続待ち…（KPが同期ONで操作すると盤面が出ます）', 'wait');
+      else setSyncStatus('PL同期: 接続待ち…（セッションはまだ開始されていません）', 'wait');
     }).catch(function () {
       setSyncStatus('PL同期: 接続待ち…（取得できていません。数秒後に自動で再試行します）', 'wait');
     }).then(function () {
-      if (plSyncActive()) syncPollTimer = setTimeout(pollSync, C.SYNC_POLL_MS);
-      else syncPolling = false;
+      if (!plSyncActive() || syncSessionEnded) { syncPolling = false; return; }
+      // 更新が無いまま開きっぱなしなら間隔を伸ばし、30分で自動停止する。
+      var delay = C.syncPollDelayMs(Date.now() - syncLastChangeAt);
+      if (delay === null) {
+        syncIdleStopped = true;
+        syncPolling = false;
+        setSyncStatus('PL同期: 自動停止中（30分更新がありませんでした）', 'wait');
+        setPlSessionNote('30分間更新がなかったため、自動更新を止めました。続ける場合は「再接続」を押してください。');
+        return;
+      }
+      syncPollTimer = setTimeout(pollSync, delay);
     });
   }
 
@@ -2197,31 +2265,48 @@
       showStatus('リンクが正しくありません。KPに新しいリンクをもらってください。', true, true);
       return;
     }
-    if (!plSyncActive() || syncPolling) return;
+    if (!plSyncActive() || syncPolling || syncSessionEnded || syncIdleStopped) return;
+    if (!syncLastChangeAt) syncLastChangeAt = Date.now();
     setSyncStatus('PL同期: 接続待ち…', 'wait');
     pollSync();
   }
 
-  /** KP: 同期設定の入力を保存し、ONなら即座に現在の盤面を送る。 */
-  function onSyncSettingChange() {
-    var url = byId('sync-gas-url');
-    var room = byId('sync-room');
-    var en = byId('sync-enabled');
-    settings.sync.gasUrl = url ? url.value.trim() : '';
-    settings.sync.room = room ? room.value.trim() : '';
-    settings.sync.enabled = !!(en && en.checked);
-    saveSettings();
-    renderSyncForm();
-    if (settings.sync.enabled && !syncConfigured()) {
+  /** PL: 終了・自動停止後の再接続。KPが再開していれば盤面が戻る。 */
+  function reconnectPlSync() {
+    syncSessionEnded = false;
+    syncIdleStopped = false;
+    syncLastChangeAt = Date.now();
+    setPlSessionNote(null);
+    showStatus('再接続しています…');
+    startPlSync();
+  }
+
+  /** KP: セッション開始。入力を保存し、即座に現在の盤面を送る。 */
+  function startSyncSession() {
+    if (isPL() || syncedStateActive) return;
+    onSyncSettingChangeSilent();
+    if (!syncConfigured()) {
       showStatus('PL同期: 部屋コード（6文字以上）を設定してください。', true);
+      renderSyncForm();
       return;
     }
-    if (syncPushEnabled()) {
-      showStatus('PL同期ON: 部屋 ' + settings.sync.room + ' へ送信します。PL同期リンクをPLに渡してください。');
-      pushSync();
-    } else {
-      showStatus('PL同期OFF: この端末だけで動きます。');
-    }
+    settings.sync.enabled = true;
+    saveSettings();
+    renderSyncForm();
+    showStatus('セッションを開始しました。部屋 ' + settings.sync.room + ' へ送信します。PL同期リンクをPLに渡してください。終わったら「セッション終了」を押してください。');
+    pushSync();
+  }
+
+  /** KP: セッション終了。確認のうえ、部屋へ終了を送って盤面データを消す。 */
+  function endSyncSession() {
+    if (isPL() || settings.sync.enabled !== true) return;
+    if (!window.confirm('セッションを終了しますか？\nPL側の盤面表示も終了し、中継先の盤面データは消えます。\n（同じ部屋コードでいつでも再開できます）')) return;
+    clearTimeout(syncPushTimer);
+    clearTimeout(syncRetryTimer);
+    syncPushQueued = false;
+    setSyncStatus('セッション終了を送信中…', 'wait');
+    if (syncPushInFlight) { syncEndPending = true; return; } // 送信中の盤面より後に終了を送る
+    sendSyncEnd();
   }
 
   /** KP: PL同期リンク (PLロック＋部屋コード) を作ってコピーする。 */
@@ -2260,7 +2345,7 @@
       catch (e) { showStatus('リンクを作りました。欄からコピーしてください。'); }
     }
     if (!settings.sync.enabled) {
-      showStatus('リンクを作りました。送信を始めるには「同期ON」にチェックを入れてください。', true);
+      showStatus('リンクを作りました。送信を始めるには「セッション開始」を押してください。', true);
     }
   }
 
@@ -2465,14 +2550,16 @@
       showStatus(settings.animations ? 'アニメーション: オン（移動スライド・攻撃演出）' : 'アニメーション: オフ');
     });
     on('btn-pl-link', 'click', makePlLink);
-    on('sync-enabled', 'change', onSyncSettingChange);
+    on('btn-sync-start', 'click', startSyncSession);
+    on('btn-sync-end', 'click', endSyncSession);
+    on('btn-pl-reconnect', 'click', reconnectPlSync);
     on('sync-gas-url', 'change', onSyncSettingChangeSilent);
     on('sync-room', 'change', onSyncSettingChangeSilent);
     on('btn-sync-room-gen', 'click', function () {
       var room = byId('sync-room');
       if (room) room.value = C.genRoomCode();
       onSyncSettingChangeSilent();
-      showStatus('部屋コードを生成しました。「同期ON」にすると送信が始まります。');
+      showStatus('部屋コードを生成しました。「セッション開始」を押すと送信が始まります。');
     });
     on('btn-pl-sync-link', 'click', makePlSyncLink);
 

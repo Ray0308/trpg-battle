@@ -245,3 +245,58 @@ test('JSON読み込み上限: サイズと駒数', () => {
   assert.ok(C.importLimitError(C.IMPORT_MAX_BYTES + 1, 10).includes('大きすぎます'));
   assert.ok(C.importLimitError(1000, C.IMPORT_MAX_PIECES + 1).includes('駒が多すぎます'));
 });
+
+test('セッション終了ペイロード: 盤面を含まず、PL側で終了として解釈される', () => {
+  const end = C.buildSyncEndPayload({ sentAt: 12345 });
+  assert.equal(end.format, C.SYNC_FORMAT);
+  assert.equal(end.session, 'ended');
+  assert.equal(end.state, null);
+  assert.equal(end.attack, null);
+  assert.equal(end.sentAt, 12345);
+  // 盤面・秘匿が一切残らない
+  assert.ok(!JSON.stringify(end).includes('探索者'));
+  assert.equal(C.isSyncEndPayload(end), true);
+  assert.deepEqual(C.parseSyncPayload(end), { ended: true, state: null, attack: null, sentAt: 12345 });
+  // 通常ペイロードは live で、終了ではない (旧ペイロード互換: session無しも live)
+  const live = C.buildSyncPayload(sampleWithSecrets());
+  assert.equal(live.session, 'live');
+  assert.equal(C.isSyncEndPayload(live), false);
+  assert.equal(C.parseSyncPayload(live).ended, false);
+  const legacy = C.buildSyncPayload(sampleWithSecrets());
+  delete legacy.session;
+  assert.equal(C.parseSyncPayload(legacy).ended, false);
+  assert.equal(C.isSyncEndPayload(null), false);
+  assert.equal(C.isSyncEndPayload({ format: 'other', session: 'ended' }), false);
+});
+
+test('GASモック: 終了で部屋の盤面が消え、同じ部屋で再開できる', () => {
+  const gas = loadGas();
+  const post = (obj) => JSON.parse(gas.doPost({ postData: { contents: JSON.stringify(obj) } }));
+  const get = (params) => JSON.parse(gas.doGet({ parameter: params }));
+  const payload = C.buildSyncPayload(sampleWithSecrets());
+  assert.equal(post({ action: 'save', room: 'Room1234', data: payload }).revision, 1);
+  // 終了: 盤面は終了フラグで上書きされる
+  assert.equal(post({ action: 'save', room: 'Room1234', data: C.buildSyncEndPayload() }).revision, 2);
+  const ended = get({ action: 'load', room: 'Room1234' });
+  assert.equal(C.isSyncEndPayload(ended.data), true);
+  assert.ok(!JSON.stringify(ended.data).includes('探索者A'), '終了後は盤面が残らない');
+  // 再開: 同じ部屋に通常ペイロードを送ればリビジョンが進んで復帰する
+  assert.equal(post({ action: 'save', room: 'Room1234', data: payload }).revision, 3);
+  const resumed = get({ action: 'load', room: 'Room1234' });
+  assert.equal(C.parseSyncPayload(resumed.data).ended, false);
+  assert.equal(C.shouldApplySync(ended.revision, resumed.revision, ended.updatedAt, resumed.updatedAt), true);
+});
+
+test('PL自動停止: 更新なしで間隔が伸び、30分で停止する', () => {
+  const min = 60 * 1000;
+  assert.equal(C.syncPollDelayMs(0), 3000);
+  assert.equal(C.syncPollDelayMs(4 * min), 3000);
+  assert.equal(C.syncPollDelayMs(5 * min), 15000);
+  assert.equal(C.syncPollDelayMs(14 * min), 15000);
+  assert.equal(C.syncPollDelayMs(15 * min), 60000);
+  assert.equal(C.syncPollDelayMs(29 * min), 60000);
+  assert.equal(C.syncPollDelayMs(30 * min), null, '30分更新なしで自動停止');
+  assert.equal(C.syncPollDelayMs(24 * 60 * min), null);
+  assert.equal(C.SYNC_IDLE_STOP_MS, 30 * min);
+  assert.equal(C.syncPollDelayMs(undefined), 3000);
+});
