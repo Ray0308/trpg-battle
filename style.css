@@ -861,3 +861,10 @@ body.mode-pl .quick-bar { display: none !important; }
 body.mode-pl .phase-bar .kp-only { display: none !important; }
 .guide-cycle { padding: 10px 12px; border: 1px solid rgba(140,255,240,.35); border-radius: 10px; background: rgba(20,60,56,.35); line-height: 1.7; }
 @media (max-width: 640px) { .phase-title { font-size: 1.1rem; } .btn-phase { width: 100%; } }
+
+/* PL同期 */
+.pill-sync { background: #123528; border-color: #2e7d5b; color: #a7e8c8; }
+.pill-sync.sync-wait { background: #3a3412; border-color: #8a7a2e; color: #f0df9a; }
+.pill-sync.sync-error { background: #3d1620; border-color: #a33; color: #ffb3ab; }
+.sync-steps { padding-left: 18px; }
+.sync-steps li { margin: 3px 0; }

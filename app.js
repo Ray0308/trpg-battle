@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-9';
+  var APP_VERSION = '20261230-10';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -38,7 +38,8 @@
 
   var state = C.createDefaultState();
   var history = new C.History(100);
-  var settings = { viewMode: 'KP', moveRadius: 3, freeMove: false, plLockToken: null, kpCodeHash: null, animations: null };
+  var settings = { viewMode: 'KP', moveRadius: 3, freeMove: false, plLockToken: null, kpCodeHash: null, animations: null,
+    sync: { enabled: false, gasUrl: '', room: '' } };
   var plLocked = false;
   var ui = { selectedId: null, tool: 'move', drag: null, stroke: null, recentIds: [], attackFromId: null, zoom: 1, pinch: null };
   var pendingFx = null; // 次回描画後に再生する更新アニメーション (差分)
@@ -336,6 +337,7 @@
       } catch (err) { showStatus('ダメージ式エラー: ' + err.message, true); renderBoard(); renderEditor(); return; }
     }
     pendingAttack = { fromId: fromId, toId: targetId, damage: dmg };
+    syncAttackEvent = { fromId: fromId, toId: targetId, damage: dmg };
     var turnInfo = null;
     var done = commit(function () {
       var old = to.hp.cur;
@@ -388,6 +390,7 @@
     applyFx();
     renderBoardSettings();
     scheduleSave();
+    scheduleSyncPush();
   }
 
   function undo() {
@@ -522,12 +525,16 @@
       if (s) {
         var parsed = JSON.parse(s);
         settings.viewMode = parsed.viewMode === 'PL' ? 'PL' : 'KP';
-        // 旧版の設定に残る連携用項目は読み捨てて無視する (次回保存時に消える)
         settings.moveRadius = C.toInt(parsed.moveRadius, 3, 1, 30);
         settings.freeMove = parsed.freeMove === true;
         settings.plLockToken = C.isLockToken(parsed.plLockToken) ? parsed.plLockToken : null;
         settings.kpCodeHash = C.isLockToken(parsed.kpCodeHash) ? parsed.kpCodeHash : null;
         settings.animations = parsed.animations === true ? true : (parsed.animations === false ? false : null);
+        if (parsed.sync && typeof parsed.sync === 'object') {
+          settings.sync.enabled = parsed.sync.enabled === true;
+          settings.sync.gasUrl = typeof parsed.sync.gasUrl === 'string' ? parsed.sync.gasUrl : '';
+          settings.sync.room = typeof parsed.sync.room === 'string' ? parsed.sync.room : '';
+        }
       }
     } catch (e) { /* 壊れた設定は既定値で続行 */ }
     try {
@@ -1020,6 +1027,7 @@
     if (mr) mr.value = settings.moveRadius;
     var mf = byId('move-free');
     if (mf) mf.checked = settings.freeMove;
+    renderSyncForm();
   }
 
   // ---------- 選択 ----------
@@ -1962,6 +1970,195 @@
   }
 
 
+  // ---------- PL同期 (GAS経由ポーリング) ----------
+  // KP: 操作のたびにPL表示用データ (秘匿除外済み) をGASへ送る。
+  // PL: リンクの部屋コード+GAS URLで数秒ごとに取得し、変化があれば盤面を更新する。
+  // PL側で受け取った状態はこの端末の自動保存には書かない (KPの保存を上書きしないため)。
+
+  var syncPushTimer = null;
+  var syncPushInFlight = false;
+  var syncPushQueued = false;
+  var syncAttackEvent = null; // 次回送信に載せる攻撃演出 (1回だけ)
+  var syncPollTimer = null;
+  var syncLastRevision = 0;
+  var syncParams = { room: null, gas: null }; // PLリンクから読んだ同期指定
+
+  function syncConfigured() {
+    return settings.sync && C.isValidGasUrl(settings.sync.gasUrl) && C.isValidRoomCode(settings.sync.room);
+  }
+  function syncPushEnabled() {
+    return !isPL() && settings.sync && settings.sync.enabled === true && syncConfigured();
+  }
+  function plSyncActive() {
+    return isPL() && !!(syncParams.room && syncParams.gas);
+  }
+
+  function setSyncStatus(text, kind) {
+    var pill = byId('sync-status');
+    if (!pill) return;
+    if (!text) { pill.hidden = true; pill.textContent = ''; return; }
+    pill.hidden = false;
+    pill.textContent = text;
+    pill.className = 'pill pill-sync' + (kind ? ' sync-' + kind : '');
+    var note = byId('sync-note');
+    if (note && !isPL()) note.textContent = text;
+  }
+
+  function renderSyncForm() {
+    var url = byId('sync-gas-url');
+    if (url) url.value = settings.sync.gasUrl || '';
+    var room = byId('sync-room');
+    if (room) room.value = settings.sync.room || '';
+    var en = byId('sync-enabled');
+    if (en) en.checked = settings.sync.enabled === true;
+    if (plSyncActive()) setSyncStatus('PL同期: 接続待ち…', 'wait');
+    else if (syncPushEnabled()) setSyncStatus('PL同期ON: 部屋 ' + settings.sync.room);
+    else if (!isPL() && settings.sync.enabled) setSyncStatus('PL同期: GAS URLと部屋コードを設定してください', 'wait');
+    else setSyncStatus(null);
+  }
+
+  function scheduleSyncPush() {
+    if (!syncPushEnabled()) return;
+    clearTimeout(syncPushTimer);
+    syncPushTimer = setTimeout(pushSync, 400);
+  }
+
+  function pushSync() {
+    if (!syncPushEnabled()) return;
+    if (syncPushInFlight) { syncPushQueued = true; return; }
+    syncPushInFlight = true;
+    var attack = syncAttackEvent;
+    syncAttackEvent = null;
+    var payload = C.buildSyncPayload(state, { attack: attack });
+    fetch(settings.sync.gasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'save', room: settings.sync.room, data: payload })
+    }).then(function (res) { return res.json(); }).then(function (json) {
+      if (!json || json.ok !== true) throw new Error((json && json.error) || 'save_failed');
+      setSyncStatus('PL同期ON: 送信済み ' + new Date().toLocaleTimeString('ja-JP'));
+    }).catch(function (err) {
+      setSyncStatus('⚠ PL同期の送信に失敗しています（' + err.message + '）。GAS URL・デプロイ設定を確認してください', 'error');
+      showStatus('⚠ PL同期の送信に失敗しています。PLの盤面は更新されていません。GAS URLとデプロイ設定（アクセス: 全員）を確認してください。', true, true);
+    }).then(function () {
+      syncPushInFlight = false;
+      if (syncPushQueued) { syncPushQueued = false; scheduleSyncPush(); }
+    });
+  }
+
+  function applySyncedPayload(raw) {
+    var parsed = C.parseSyncPayload(raw);
+    if (!parsed) return false;
+    var prevVisual = captureVisual(state);
+    state = parsed.state;
+    if (ui.selectedId && !C.getPiece(state, ui.selectedId)) ui.selectedId = null;
+    queueFx(prevVisual);
+    pendingAttack = parsed.attack;
+    renderAll();
+    applyFx();
+    renderBoardSettings();
+    return true;
+  }
+
+  function pollSync() {
+    if (!plSyncActive()) return;
+    var url = syncParams.gas + '?action=load&room=' + encodeURIComponent(syncParams.room);
+    fetch(url).then(function (res) { return res.json(); }).then(function (json) {
+      if (!json || json.ok !== true) throw new Error((json && json.error) || 'load_failed');
+      if (C.shouldApplySync(syncLastRevision, json.revision)) {
+        syncLastRevision = json.revision;
+        if (json.data && applySyncedPayload(json.data)) {
+          setSyncStatus('PL同期中: 最終更新 ' + new Date().toLocaleTimeString('ja-JP'));
+          return;
+        }
+      }
+      if (syncLastRevision > 0) setSyncStatus('PL同期中: 最終更新 ' + new Date().toLocaleTimeString('ja-JP'));
+      else setSyncStatus('PL同期: 接続待ち…（KPが同期ONで操作すると盤面が出ます）', 'wait');
+    }).catch(function () {
+      setSyncStatus('PL同期: 接続待ち…（取得できていません。数秒後に自動で再試行します）', 'wait');
+    }).then(function () {
+      if (plSyncActive()) syncPollTimer = setTimeout(pollSync, C.SYNC_POLL_MS);
+    });
+  }
+
+  function startPlSync() {
+    syncParams = C.parseSyncParams(window.location.search);
+    if (!plSyncActive()) return;
+    setSyncStatus('PL同期: 接続待ち…', 'wait');
+    pollSync();
+  }
+
+  /** KP: 同期設定の入力を保存し、ONなら即座に現在の盤面を送る。 */
+  function onSyncSettingChange() {
+    var url = byId('sync-gas-url');
+    var room = byId('sync-room');
+    var en = byId('sync-enabled');
+    settings.sync.gasUrl = url ? url.value.trim() : '';
+    settings.sync.room = room ? room.value.trim() : '';
+    settings.sync.enabled = !!(en && en.checked);
+    saveSettings();
+    renderSyncForm();
+    if (settings.sync.enabled && !syncConfigured()) {
+      showStatus('PL同期: GASウェブアプリURL（…/exec）と部屋コード（6文字以上）を設定してください。', true);
+      return;
+    }
+    if (syncPushEnabled()) {
+      showStatus('PL同期ON: 部屋 ' + settings.sync.room + ' へ送信します。PL同期リンクをPLに渡してください。');
+      pushSync();
+    } else {
+      showStatus('PL同期OFF: この端末だけで動きます。');
+    }
+  }
+
+  /** KP: PL同期リンク (PLロック＋部屋コード＋GAS URL) を作ってコピーする。 */
+  function makePlSyncLink() {
+    if (isPL()) return;
+    onSyncSettingChangeSilent();
+    if (!syncConfigured()) {
+      showStatus('先にGASウェブアプリURLと部屋コードを設定してください。', true);
+      return;
+    }
+    var codeInput = byId('pl-lock-code');
+    var code = codeInput ? codeInput.value : '';
+    if (code) {
+      if (code.length < 4) { showStatus('解除コードは4文字以上にしてください。', true); return; }
+      settings.kpCodeHash = C.hashUnlockCode(code);
+      saveSettings();
+      codeInput.value = '';
+    }
+    if (!settings.kpCodeHash) {
+      showStatus('PL同期リンクには解除コードが必要です。下の「PL用リンク」パネルで解除コード（4文字以上）を入力してから、もう一度押してください。', true);
+      return;
+    }
+    var base = window.location.origin + window.location.pathname;
+    var link = C.buildPlSyncLink(base, { lockToken: settings.kpCodeHash, room: settings.sync.room, gas: settings.sync.gasUrl });
+    var out = byId('pl-sync-link-out');
+    if (out) { out.value = link; out.select(); }
+    var done = function () {
+      showStatus('PL同期リンクをコピーしました。PLはこのリンクを開くだけで、盤面が自動更新されます。');
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(done, function () {
+        showStatus('リンクを作りました。欄からコピーしてください。');
+      });
+    } else {
+      try { document.execCommand('copy'); done(); }
+      catch (e) { showStatus('リンクを作りました。欄からコピーしてください。'); }
+    }
+    if (!settings.sync.enabled) {
+      showStatus('リンクを作りました。送信を始めるには「同期ON」にチェックを入れてください。', true);
+    }
+  }
+
+  function onSyncSettingChangeSilent() {
+    var url = byId('sync-gas-url');
+    var room = byId('sync-room');
+    if (url) settings.sync.gasUrl = url.value.trim();
+    if (room) settings.sync.room = room.value.trim();
+    saveSettings();
+  }
+
+
   // ---------- PLロック ----------
 
   /** 起動時: URLのロック指定 or 前回ロック中ならPL固定にする (再読み込みでも続く)。 */
@@ -2115,6 +2312,16 @@
       showStatus(settings.animations ? 'アニメーション: オン（移動スライド・攻撃演出）' : 'アニメーション: オフ');
     });
     on('btn-pl-link', 'click', makePlLink);
+    on('sync-enabled', 'change', onSyncSettingChange);
+    on('sync-gas-url', 'change', onSyncSettingChangeSilent);
+    on('sync-room', 'change', onSyncSettingChangeSilent);
+    on('btn-sync-room-gen', 'click', function () {
+      var room = byId('sync-room');
+      if (room) room.value = C.genRoomCode();
+      onSyncSettingChangeSilent();
+      showStatus('部屋コードを生成しました。「同期ON」にすると送信が始まります。');
+    });
+    on('btn-pl-sync-link', 'click', makePlSyncLink);
 
     var board = byId('board');
     board.addEventListener('pointerdown', onBoardPointerDown);
@@ -2336,7 +2543,7 @@
           : 'そこへは移動できません（壁・盤面外・移動範囲外）', true);
       }
     });
-    window.addEventListener('beforeunload', saveLocal);
+    window.addEventListener('beforeunload', function () { if (!plSyncActive()) saveLocal(); });
   }
 
   function init() {
@@ -2347,7 +2554,9 @@
     renderSettingsForm();
     renderBackupOptions();
     renderAll();
-    if (checkVersion() && restored) showStatus('前回の戦闘を自動保存から再開しました');
+    startPlSync();
+    if (syncPushEnabled()) pushSync();
+    if (checkVersion() && restored && !plSyncActive()) showStatus('前回の戦闘を自動保存から再開しました');
     document.body.dataset.ready = 'true';
   }
 

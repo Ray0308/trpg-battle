@@ -41,15 +41,22 @@ test('外部 CDN・外部リソースに依存しない', () => {
   assert.doesNotMatch(appJs, /import\s|require\(/);
 });
 
-test('スプレッドシート/GAS連携のUI・コードが残っていない', () => {
-  for (const [name, text] of [['index.html', html], ['app.js', appJs]]) {
-    assert.doesNotMatch(text, /gas-url|gas-id|gas-key|gas-status|btn-gas/i, name);
-    assert.doesNotMatch(text, /gasUrl|gasId|gasKey|gasSave|gasLoad|gasRequest/, name);
-    assert.doesNotMatch(text, /スプレッドシート連携|シートへ保存|シートから読込/, name);
-    assert.doesNotMatch(text, /script\.google\.com|docs\.google\.com\/spreadsheets/i, name);
+test('PL同期: パネル・状態表示・ガイド・GASコードの導線がある', () => {
+  for (const id of ['sync-panel', 'sync-gas-url', 'sync-room', 'sync-enabled', 'btn-sync-room-gen',
+    'btn-pl-sync-link', 'pl-sync-link-out', 'sync-status', 'sync-note']) {
+    assert.ok(html.includes('id="' + id + '"'), id);
   }
-  assert.equal(fs.existsSync(path.join(ROOT, 'gas')), false);
-  assert.equal(fs.existsSync(path.join(ROOT, 'tests', 'gas.test.js')), false);
+  assert.ok(html.includes('PL同期（PLの端末に自動反映）'));
+  assert.ok(html.includes('gas/battle-sync.gs'));
+  assert.ok(fs.existsSync(path.join(ROOT, 'gas', 'battle-sync.gs')));
+  // KP送信・PLポーリング・失敗警告・接続待ち
+  assert.ok(appJs.includes('C.buildSyncPayload(state'));
+  assert.ok(appJs.includes('scheduleSyncPush'));
+  assert.ok(appJs.includes('C.SYNC_POLL_MS'));
+  assert.ok(appJs.includes('接続待ち'));
+  assert.ok(appJs.includes('送信に失敗'));
+  // PLで受け取った状態を自動保存に書かない
+  assert.ok(appJs.includes('if (!plSyncActive()) saveLocal()'));
 });
 
 test('app.js が参照する要素 ID がすべて index.html に存在し、ID が重複しない', () => {

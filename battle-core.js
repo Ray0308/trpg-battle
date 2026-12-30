@@ -1289,6 +1289,161 @@
   }
 
 
+  // ---------- PL同期 (GAS経由ポーリング) ----------
+  // KPが操作のたびに「PLに見せていいデータだけ」を送り、PL端末が数秒ごとに取得する。
+  // 秘匿駒 (隠蔽・除外中・マスク下) の名前・位置・数値・メモは同期データに一切含めない。
+  // 行動順にいる秘匿駒は、順番とフェーズ表示のためだけの匿名プレースホルダに置き換える。
+
+  var SYNC_FORMAT = 'trpg-battle-pl-sync';
+  var SYNC_POLL_MS = 3000;
+
+  function isValidRoomCode(v) {
+    return typeof v === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(v);
+  }
+
+  /** 部屋コード生成 (英数字8文字)。rand はテスト用の差し替え口。 */
+  function genRoomCode(rand) {
+    var chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+    var r = typeof rand === 'function' ? rand : Math.random;
+    var out = '';
+    for (var i = 0; i < 8; i++) out += chars[Math.floor(r() * chars.length) % chars.length];
+    return out;
+  }
+
+  /** GASウェブアプリURLとして妥当か (script.google.com の /exec のみ)。 */
+  function isValidGasUrl(v) {
+    return typeof v === 'string' &&
+      /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(v.trim());
+  }
+
+  /** URLクエリから同期指定 (?room=xxxx&gas=<urlencoded>) を読む。不正値は null。 */
+  function parseSyncParams(search) {
+    var params;
+    try { params = new URLSearchParams(String(search || '')); } catch (e) { return { room: null, gas: null }; }
+    var room = params.get('room');
+    var gas = params.get('gas');
+    return {
+      room: isValidRoomCode(room) ? room : null,
+      gas: isValidGasUrl(gas) ? gas.trim() : null
+    };
+  }
+
+  /** KPが配るPL同期リンク (PLロック＋部屋コード＋GAS URL)。解除コード自体は含めない。 */
+  function buildPlSyncLink(baseUrl, opts) {
+    var o = opts || {};
+    var base = String(baseUrl || '').split('#')[0].split('?')[0];
+    var q = ['view=pl'];
+    if (o.code) q.push('lock=' + hashUnlockCode(o.code));
+    else if (isLockToken(o.lockToken)) q.push('lock=' + o.lockToken);
+    if (isValidRoomCode(o.room)) q.push('room=' + encodeURIComponent(o.room));
+    if (isValidGasUrl(o.gas)) q.push('gas=' + encodeURIComponent(o.gas.trim()));
+    return base + '?' + q.join('&');
+  }
+
+  /**
+   * PLへ送ってよい状態だけを抜き出したコピーを作る。
+   * - 公開駒: 位置・HP/MP/SAN・状態・画像など表示に必要なものだけ (メモは送らない)
+   * - 秘匿駒: 名前・位置・数値は送らず、行動順にいる分だけ匿名プレースホルダ
+   *   (名前「？？？」・隠蔽フラグ付きで盤面にも行動順にも出ない) に置き換える
+   * - ログは送らない (秘匿情報が混ざるため)
+   */
+  function buildPlSyncState(state) {
+    var st = normalizeState(JSON.parse(JSON.stringify(state)));
+    var idMap = {};
+    var pieces = [];
+    var secretCount = 0;
+    st.order.forEach(function (id) {
+      var p = getPiece(st, id);
+      if (!p) return;
+      if (isSecretFromPL(st, p)) {
+        if (p.excluded) return; // 除外中は順送りにも出ないので丸ごと省く
+        var phId = '__secret_' + (secretCount++);
+        idMap[p.id] = phId;
+        pieces.push({
+          id: phId, name: '？？？', faction: 'その他', dex: 0,
+          hp: { cur: 1, max: 1 }, mp: { cur: 0, max: 0 }, san: { cur: 0, max: 0 },
+          memo: '', image: '', x: 0, y: 0, hidden: true, casting: false,
+          acted: p.acted, excluded: false, mov: movePointsOf(p), size: 1, facing: 0, statuses: []
+        });
+        return;
+      }
+      idMap[p.id] = p.id;
+      pieces.push({
+        id: p.id, name: p.name, faction: p.faction, dex: p.dex,
+        hp: { cur: p.hp.cur, max: p.hp.max }, mp: { cur: p.mp.cur, max: p.mp.max },
+        san: { cur: p.san.cur, max: p.san.max },
+        memo: '', image: p.image, x: p.x, y: p.y, hidden: false, casting: p.casting,
+        acted: p.acted, excluded: false, mov: p.mov, size: p.size, facing: p.facing,
+        statuses: (p.statuses || []).map(function (s) { return { name: s.name, rounds: s.rounds }; })
+      });
+    });
+    var order = st.order.map(function (id) { return idMap[id]; }).filter(Boolean);
+    var cur = currentActor(st);
+    var currentIndex = cur && idMap[cur.id] ? order.indexOf(idMap[cur.id]) : 0;
+    var phase = normalizePhase(st.phase);
+    phase.actorId = cur && idMap[cur.id] ? idMap[cur.id] : null;
+    return {
+      version: STATE_VERSION,
+      board: st.board,
+      pieces: pieces,
+      order: order,
+      currentIndex: Math.max(0, currentIndex),
+      activePinned: true,
+      round: st.round,
+      masks: st.masks.slice(),
+      warnings: st.warnings.slice(),
+      walls: (st.walls || []).slice(),
+      downSkip: st.downSkip,
+      phase: phase,
+      range: { show: false, radius: 3, metric: 'chebyshev' },
+      log: []
+    };
+  }
+
+  /**
+   * 同期ペイロードを作る。attack は攻撃演出 {fromId,toId,damage}。
+   * どちらかが秘匿駒なら演出ごと落とす (位置・存在が漏れるため)。
+   */
+  function buildSyncPayload(state, opts) {
+    var o = opts || {};
+    var attack = null;
+    if (o.attack && o.attack.fromId && o.attack.toId) {
+      var from = getPiece(state, o.attack.fromId);
+      var to = getPiece(state, o.attack.toId);
+      if (from && to && !isSecretFromPL(state, from) && !isSecretFromPL(state, to)) {
+        attack = { fromId: from.id, toId: to.id, damage: toInt(o.attack.damage, 0, 0, LIMITS.maxStat) };
+      }
+    }
+    return {
+      format: SYNC_FORMAT,
+      version: 1,
+      sentAt: typeof o.sentAt === 'number' ? o.sentAt : Date.now(),
+      state: buildPlSyncState(state),
+      attack: attack
+    };
+  }
+
+  /** 受信ペイロードが同期データとして妥当か。妥当なら正規化済み状態を返す。 */
+  function parseSyncPayload(raw) {
+    if (!raw || typeof raw !== 'object' || raw.format !== SYNC_FORMAT || !raw.state) return null;
+    var st;
+    try { st = normalizeState(raw.state); } catch (e) { return null; }
+    var attack = null;
+    if (raw.attack && typeof raw.attack.fromId === 'string' && typeof raw.attack.toId === 'string' &&
+        getPiece(st, raw.attack.fromId) && getPiece(st, raw.attack.toId)) {
+      attack = { fromId: raw.attack.fromId, toId: raw.attack.toId,
+        damage: toInt(raw.attack.damage, 0, 0, LIMITS.maxStat) };
+    }
+    return { state: st, attack: attack, sentAt: typeof raw.sentAt === 'number' ? raw.sentAt : null };
+  }
+
+  /** ポーリング結果を適用すべきか (新しいリビジョンのときだけ)。 */
+  function shouldApplySync(lastRevision, incomingRevision) {
+    return typeof incomingRevision === 'number' && isFinite(incomingRevision) &&
+      incomingRevision > (typeof lastRevision === 'number' ? lastRevision : 0);
+  }
+
+
   return {
     STATE_VERSION: STATE_VERSION,
     FACTIONS: FACTIONS,
@@ -1375,6 +1530,17 @@
     spendActionPoint: spendActionPoint,
     shortcutAction: shortcutAction,
     adjustStat: adjustStat,
+    SYNC_FORMAT: SYNC_FORMAT,
+    SYNC_POLL_MS: SYNC_POLL_MS,
+    isValidRoomCode: isValidRoomCode,
+    genRoomCode: genRoomCode,
+    isValidGasUrl: isValidGasUrl,
+    parseSyncParams: parseSyncParams,
+    buildPlSyncLink: buildPlSyncLink,
+    buildPlSyncState: buildPlSyncState,
+    buildSyncPayload: buildSyncPayload,
+    parseSyncPayload: parseSyncPayload,
+    shouldApplySync: shouldApplySync,
     History: History
   };
 });

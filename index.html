@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-9">
+  <meta name="app-version" content="20261230-10">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-9">
+  <link rel="stylesheet" href="style.css?v=20261230-10">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -25,6 +25,7 @@
       <label class="inline anim-toggle" title="移動スライド・攻撃演出などのアニメーション"><input type="checkbox" id="anim-toggle" checked> アニメ</label>
       <button type="button" class="btn btn-mode" id="btn-view-toggle" title="KP表示とPL表示を切り替える">KP表示中</button>
       <span class="pill pill-lock" id="pl-lock-badge" hidden>🔒 PL表示（固定）</span>
+      <span class="pill pill-sync" id="sync-status" hidden></span>
       <button type="button" class="btn btn-sm btn-unlock" id="btn-unlock" title="KP用の解除コードを入力して固定を外す" hidden>KPの方はこちら</button>
     </div>
     <div class="status-msg" id="status-msg" role="status" aria-live="polite"></div>
@@ -141,6 +142,13 @@
           <ul>
             <li>右上の「KP表示中」を押すとPL表示（閲覧専用）になります。隠蔽・マスク下の駒とログは見えません。</li>
             <li>画面共有中は、戻るときに確認（または解除コード）が出ます。PLにリンクを渡す場合は右側下部の「PL用リンク」を使ってください。</li>
+          </ul>
+          <h3>PL同期（PLの端末に自動反映）</h3>
+          <ul>
+            <li>将棋・チェスのように、KPが駒を動かすとPLの端末の盤面が自動で更新されます（約3秒ごと）。PLはリンクを開くだけで、操作もリロードも不要です。</li>
+            <li>初回だけKPの準備が要ります。右側下部の「PL同期」パネルの手順で、Googleスプレッドシートに中継用コードを貼ってデプロイし、発行されたURLを貼ってください（1回だけ）。</li>
+            <li>あとは部屋コードを決めて「同期ON」にし、「PL同期リンク」をPLに渡すだけです。秘匿駒（隠蔽・マスク下・除外中）の名前・位置・数値はPL側へ送られません。</li>
+            <li>PL側の上部に「同期中」と出ていれば接続できています。「接続待ち」のままなら、KP側で同期がONか、リンクが正しいか確認してください。</li>
           </ul>
           <h3>保存</h3>
           <ul>
@@ -353,6 +361,37 @@
         </div>
       </details>
 
+      <details class="panel kp-only" id="sync-panel">
+        <summary>PL同期（PLの端末に自動反映）</summary>
+        <div class="panel-body">
+          <p class="note">KPが操作すると、PLの端末の盤面が自動で更新されます（約3秒ごと）。秘匿駒の名前・位置・数値は送られません。初回だけ下の準備が必要です。</p>
+          <ol class="note sync-steps">
+            <li>Googleドライブで新しいスプレッドシートを作る（名前は自由）</li>
+            <li>メニュー「拡張機能 → Apps Script」を開き、最初からあるコードを全部消す</li>
+            <li><a href="gas/battle-sync.gs" target="_blank" rel="noopener">中継用コード（battle-sync.gs）</a>の中身を全部コピーして貼り付け、保存する</li>
+            <li>右上「デプロイ → 新しいデプロイ」→ 種類「ウェブアプリ」、実行ユーザー「自分」、アクセスできるユーザー「全員」でデプロイする</li>
+            <li>発行されたウェブアプリURL（…/exec）を下に貼る</li>
+          </ol>
+          <label class="block">GASウェブアプリURL
+            <input type="text" id="sync-gas-url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
+          </label>
+          <label class="block">部屋コード（卓の合言葉。PL以外に配らない）
+            <input type="text" id="sync-room" autocomplete="off" spellcheck="false" maxlength="64" placeholder="例: Ab3dEf7h">
+          </label>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm" id="btn-sync-room-gen">部屋コードを自動生成</button>
+            <label class="inline"><input type="checkbox" id="sync-enabled"> 同期ON（操作のたびにPLへ送信）</label>
+          </div>
+          <p class="note" id="sync-note">同期OFFの間は従来通りこの端末だけで動きます。</p>
+          <div class="row-actions">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-pl-sync-link">PL同期リンクを作ってコピー</button>
+          </div>
+          <label class="block">PL同期リンク（PL表示固定＋自動更新。解除コードは下の「PL用リンク」パネルで設定）
+            <input type="text" id="pl-sync-link-out" readonly placeholder="ここにリンクが出ます">
+          </label>
+        </div>
+      </details>
+
       <details class="panel kp-only">
         <summary>PL用リンク（PL表示に固定）</summary>
         <div class="panel-body">
@@ -412,7 +451,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-9"></script>
-  <script src="app.js?v=20261230-9"></script>
+  <script src="battle-core.js?v=20261230-10"></script>
+  <script src="app.js?v=20261230-10"></script>
 </body>
 </html>
