@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="app-version" content="20261230-10">
+  <meta name="app-version" content="20261230-11">
   <title>戦闘可視化ボード | クトゥルフTRPG</title>
-  <link rel="stylesheet" href="style.css?v=20261230-10">
+  <link rel="stylesheet" href="style.css?v=20261230-11">
 </head>
 <body class="mode-kp">
   <header class="topbar" id="topbar">
@@ -146,8 +146,7 @@
           <h3>PL同期（PLの端末に自動反映）</h3>
           <ul>
             <li>将棋・チェスのように、KPが駒を動かすとPLの端末の盤面が自動で更新されます（約3秒ごと）。PLはリンクを開くだけで、操作もリロードも不要です。</li>
-            <li>初回だけKPの準備が要ります。右側下部の「PL同期」パネルの手順で、Googleスプレッドシートに中継用コードを貼ってデプロイし、発行されたURLを貼ってください（1回だけ）。</li>
-            <li>あとは部屋コードを決めて「同期ON」にし、「PL同期リンク」をPLに渡すだけです。秘匿駒（隠蔽・マスク下・除外中）の名前・位置・数値はPL側へ送られません。</li>
+            <li>KPは右側下部の「PL同期」パネルで「同期ON」にして、「PL同期リンク」をPLに渡すだけです（部屋コードは自動で入っています）。秘匿駒（隠蔽・マスク下・除外中）の名前・位置・数値はPL側へ送られません。</li>
             <li>PL側の上部に「同期中」と出ていれば接続できています。「接続待ち」のままなら、KP側で同期がONか、リンクが正しいか確認してください。</li>
           </ul>
           <h3>保存</h3>
@@ -364,18 +363,8 @@
       <details class="panel kp-only" id="sync-panel">
         <summary>PL同期（PLの端末に自動反映）</summary>
         <div class="panel-body">
-          <p class="note">KPが操作すると、PLの端末の盤面が自動で更新されます（約3秒ごと）。秘匿駒の名前・位置・数値は送られません。初回だけ下の準備が必要です。</p>
-          <ol class="note sync-steps">
-            <li>Googleドライブで新しいスプレッドシートを作る（名前は自由）</li>
-            <li>メニュー「拡張機能 → Apps Script」を開き、最初からあるコードを全部消す</li>
-            <li><a href="gas/battle-sync.gs" target="_blank" rel="noopener">中継用コード（battle-sync.gs）</a>の中身を全部コピーして貼り付け、保存する</li>
-            <li>右上「デプロイ → 新しいデプロイ」→ 種類「ウェブアプリ」、実行ユーザー「自分」、アクセスできるユーザー「全員」でデプロイする</li>
-            <li>発行されたウェブアプリURL（…/exec）を下に貼る</li>
-          </ol>
-          <label class="block">GASウェブアプリURL
-            <input type="text" id="sync-gas-url" autocomplete="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
-          </label>
-          <label class="block">部屋コード（卓の合言葉。PL以外に配らない）
+          <p class="note">KPが操作すると、PLの端末の盤面が自動で更新されます（約3秒ごと）。秘匿駒の名前・位置・数値は送られません。「同期ON」にしてPL同期リンクを渡すだけです。</p>
+          <label class="block">部屋コード（卓の合言葉。自動生成済み。PL以外に配らない）
             <input type="text" id="sync-room" autocomplete="off" spellcheck="false" maxlength="64" placeholder="例: Ab3dEf7h">
           </label>
           <div class="row-actions">
@@ -389,6 +378,13 @@
           <label class="block">PL同期リンク（PL表示固定＋自動更新。解除コードは下の「PL用リンク」パネルで設定）
             <input type="text" id="pl-sync-link-out" readonly placeholder="ここにリンクが出ます">
           </label>
+          <details class="sync-advanced">
+            <summary>詳細設定（通常は触らなくてOK）</summary>
+            <p class="note">中継サーバーは設置済みです。再設置した場合だけ、下に新しいURLを貼ってください（空欄なら設置済みのものを使います）。再設置の手順は <a href="gas/battle-sync.gs" target="_blank" rel="noopener">中継用コード（battle-sync.gs）</a> の冒頭コメントにあります。</p>
+            <label class="block">中継サーバーURLの上書き（空欄＝設置済み）
+              <input type="text" id="sync-gas-url" autocomplete="off" spellcheck="false" placeholder="空欄のままでOK">
+            </label>
+          </details>
         </div>
       </details>
 
@@ -451,7 +447,7 @@
     </aside>
   </main>
 
-  <script src="battle-core.js?v=20261230-10"></script>
-  <script src="app.js?v=20261230-10"></script>
+  <script src="battle-core.js?v=20261230-11"></script>
+  <script src="app.js?v=20261230-11"></script>
 </body>
 </html>

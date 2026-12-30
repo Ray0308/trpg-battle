@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-10';
+  var APP_VERSION = '20261230-11';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -1972,7 +1972,8 @@
 
   // ---------- PL同期 (GAS経由ポーリング) ----------
   // KP: 操作のたびにPL表示用データ (秘匿除外済み) をGASへ送る。
-  // PL: リンクの部屋コード+GAS URLで数秒ごとに取得し、変化があれば盤面を更新する。
+  // PL: リンクの部屋コードで数秒ごとに取得し、変化があれば盤面を更新する。
+  // 中継先GAS URLは固定 (C.DEFAULT_GAS_URL)。詳細設定で上書きした場合だけそちらを使う。
   // PL側で受け取った状態はこの端末の自動保存には書かない (KPの保存を上書きしないため)。
 
   var syncPushTimer = null;
@@ -1983,8 +1984,13 @@
   var syncLastRevision = 0;
   var syncParams = { room: null, gas: null }; // PLリンクから読んだ同期指定
 
+  /** 実際に使う中継先URL。詳細設定で上書きされていなければ固定URL。 */
+  function effectiveGasUrl() {
+    return settings.sync && C.isValidGasUrl(settings.sync.gasUrl)
+      ? settings.sync.gasUrl.trim() : C.DEFAULT_GAS_URL;
+  }
   function syncConfigured() {
-    return settings.sync && C.isValidGasUrl(settings.sync.gasUrl) && C.isValidRoomCode(settings.sync.room);
+    return !!(settings.sync && C.isValidRoomCode(settings.sync.room));
   }
   function syncPushEnabled() {
     return !isPL() && settings.sync && settings.sync.enabled === true && syncConfigured();
@@ -2013,7 +2019,7 @@
     if (en) en.checked = settings.sync.enabled === true;
     if (plSyncActive()) setSyncStatus('PL同期: 接続待ち…', 'wait');
     else if (syncPushEnabled()) setSyncStatus('PL同期ON: 部屋 ' + settings.sync.room);
-    else if (!isPL() && settings.sync.enabled) setSyncStatus('PL同期: GAS URLと部屋コードを設定してください', 'wait');
+    else if (!isPL() && settings.sync.enabled) setSyncStatus('PL同期: 部屋コードを確認してください', 'wait');
     else setSyncStatus(null);
   }
 
@@ -2030,7 +2036,7 @@
     var attack = syncAttackEvent;
     syncAttackEvent = null;
     var payload = C.buildSyncPayload(state, { attack: attack });
-    fetch(settings.sync.gasUrl, {
+    fetch(effectiveGasUrl(), {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({ action: 'save', room: settings.sync.room, data: payload })
@@ -2038,8 +2044,8 @@
       if (!json || json.ok !== true) throw new Error((json && json.error) || 'save_failed');
       setSyncStatus('PL同期ON: 送信済み ' + new Date().toLocaleTimeString('ja-JP'));
     }).catch(function (err) {
-      setSyncStatus('⚠ PL同期の送信に失敗しています（' + err.message + '）。GAS URL・デプロイ設定を確認してください', 'error');
-      showStatus('⚠ PL同期の送信に失敗しています。PLの盤面は更新されていません。GAS URLとデプロイ設定（アクセス: 全員）を確認してください。', true, true);
+      setSyncStatus('⚠ PL同期の送信に失敗しています（' + err.message + '）', 'error');
+      showStatus('⚠ PL同期の送信に失敗しています。PLの盤面は更新されていません。通信環境を確認してください。', true, true);
     }).then(function () {
       syncPushInFlight = false;
       if (syncPushQueued) { syncPushQueued = false; scheduleSyncPush(); }
@@ -2099,7 +2105,7 @@
     saveSettings();
     renderSyncForm();
     if (settings.sync.enabled && !syncConfigured()) {
-      showStatus('PL同期: GASウェブアプリURL（…/exec）と部屋コード（6文字以上）を設定してください。', true);
+      showStatus('PL同期: 部屋コード（6文字以上）を設定してください。', true);
       return;
     }
     if (syncPushEnabled()) {
@@ -2110,12 +2116,12 @@
     }
   }
 
-  /** KP: PL同期リンク (PLロック＋部屋コード＋GAS URL) を作ってコピーする。 */
+  /** KP: PL同期リンク (PLロック＋部屋コード) を作ってコピーする。 */
   function makePlSyncLink() {
     if (isPL()) return;
     onSyncSettingChangeSilent();
     if (!syncConfigured()) {
-      showStatus('先にGASウェブアプリURLと部屋コードを設定してください。', true);
+      showStatus('先に部屋コードを設定してください。', true);
       return;
     }
     var codeInput = byId('pl-lock-code');
@@ -2131,7 +2137,7 @@
       return;
     }
     var base = window.location.origin + window.location.pathname;
-    var link = C.buildPlSyncLink(base, { lockToken: settings.kpCodeHash, room: settings.sync.room, gas: settings.sync.gasUrl });
+    var link = C.buildPlSyncLink(base, { lockToken: settings.kpCodeHash, room: settings.sync.room, gas: effectiveGasUrl() });
     var out = byId('pl-sync-link-out');
     if (out) { out.value = link; out.select(); }
     var done = function () {
@@ -2549,6 +2555,10 @@
   function init() {
     var restored = loadLocal();
     applyInitialView();
+    if (!isPL() && !C.isValidRoomCode(settings.sync.room)) {
+      settings.sync.room = C.genRoomCode();
+      saveSettings();
+    }
     loadHistory();
     bind();
     renderSettingsForm();

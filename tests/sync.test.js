@@ -88,7 +88,21 @@ test('部屋コード・GAS URL・リンクの検証と往復', () => {
   assert.ok(!link.includes('ひみつのことば'), '解除コード自体は含めない');
   const parsed = C.parseSyncParams(link.slice(link.indexOf('?')));
   assert.deepEqual(parsed, { room: 'Ab3dEf7h', gas });
-  assert.deepEqual(C.parseSyncParams('?room=!!&gas=https://example.com/'), { room: null, gas: null });
+  // 不正な部屋コードは同期しない。GAS URLは固定が既定
+  assert.deepEqual(C.parseSyncParams('?room=!!&gas=https://example.com/'),
+    { room: null, gas: C.DEFAULT_GAS_URL });
+  // 固定URLは妥当なGAS URLで、新リンクには gas= を含めない
+  assert.equal(C.isValidGasUrl(C.DEFAULT_GAS_URL), true);
+  const link2 = C.buildPlSyncLink('https://ray0308.github.io/trpg-battle/', {
+    code: 'ひみつのことば', room: 'Ab3dEf7h',
+  });
+  assert.ok(!link2.includes('gas='), '固定GAS URLはリンクに含めない');
+  assert.deepEqual(C.parseSyncParams(link2.slice(link2.indexOf('?'))),
+    { room: 'Ab3dEf7h', gas: C.DEFAULT_GAS_URL });
+  const link3 = C.buildPlSyncLink('https://ray0308.github.io/trpg-battle/', {
+    code: 'ひみつのことば', room: 'Ab3dEf7h', gas: C.DEFAULT_GAS_URL,
+  });
+  assert.ok(!link3.includes('gas='), '固定URLを明示してもリンクに含めない');
 });
 
 test('ポーリング判定: 新しいリビジョンだけ適用する', () => {

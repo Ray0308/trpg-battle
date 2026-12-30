@@ -48,6 +48,10 @@ test('PL同期: パネル・状態表示・ガイド・GASコードの導線が�
   }
   assert.ok(html.includes('PL同期（PLの端末に自動反映）'));
   assert.ok(html.includes('gas/battle-sync.gs'));
+  // GAS URLは固定済み: 入力欄は詳細設定の折りたたみ内、設置手順は初期表示に出さない
+  assert.ok(html.includes('詳細設定（通常は触らなくてOK）'));
+  assert.ok(!html.includes('sync-steps'), '設置手順リストは撤去');
+  assert.ok(read('battle-core.js').includes('DEFAULT_GAS_URL'));
   assert.ok(fs.existsSync(path.join(ROOT, 'gas', 'battle-sync.gs')));
   // KP送信・PLポーリング・失敗警告・接続待ち
   assert.ok(appJs.includes('C.buildSyncPayload(state'));

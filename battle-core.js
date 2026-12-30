@@ -1296,6 +1296,9 @@
 
   var SYNC_FORMAT = 'trpg-battle-pl-sync';
   var SYNC_POLL_MS = 3000;
+  // 中継用GASはデプロイ済みで固定。KP/PLがURLを入力する必要はない
+  // (再設置した場合は「詳細設定」で上書きできる)。
+  var DEFAULT_GAS_URL = 'https://script.google.com/macros/s/AKfycbw3b0cjakyvCOQzmJGmRQxQvIeuJ-IioQWx-3Sgrs1imCdm5tC99V2DfskOoqDRsWQtTw/exec';
 
   function isValidRoomCode(v) {
     return typeof v === 'string' && /^[A-Za-z0-9_-]{6,64}$/.test(v);
@@ -1316,19 +1319,24 @@
       /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]+\/exec$/.test(v.trim());
   }
 
-  /** URLクエリから同期指定 (?room=xxxx&gas=<urlencoded>) を読む。不正値は null。 */
+  /**
+   * URLクエリから同期指定 (?room=xxxx) を読む。GAS URLは固定が既定で、
+   * 旧リンク互換のため gas= が正しく入っていればそちらを使う。
+   * 部屋コードが不正なら room は null (同期しない)。
+   */
   function parseSyncParams(search) {
     var params;
-    try { params = new URLSearchParams(String(search || '')); } catch (e) { return { room: null, gas: null }; }
+    try { params = new URLSearchParams(String(search || '')); } catch (e) { return { room: null, gas: DEFAULT_GAS_URL }; }
     var room = params.get('room');
     var gas = params.get('gas');
     return {
       room: isValidRoomCode(room) ? room : null,
-      gas: isValidGasUrl(gas) ? gas.trim() : null
+      gas: isValidGasUrl(gas) ? gas.trim() : DEFAULT_GAS_URL
     };
   }
 
-  /** KPが配るPL同期リンク (PLロック＋部屋コード＋GAS URL)。解除コード自体は含めない。 */
+  /** KPが配るPL同期リンク (PLロック＋部屋コード)。GAS URLは固定なので含めない
+      (上書きした中継先のときだけ gas= を付ける)。解除コード自体は含めない。 */
   function buildPlSyncLink(baseUrl, opts) {
     var o = opts || {};
     var base = String(baseUrl || '').split('#')[0].split('?')[0];
@@ -1336,7 +1344,7 @@
     if (o.code) q.push('lock=' + hashUnlockCode(o.code));
     else if (isLockToken(o.lockToken)) q.push('lock=' + o.lockToken);
     if (isValidRoomCode(o.room)) q.push('room=' + encodeURIComponent(o.room));
-    if (isValidGasUrl(o.gas)) q.push('gas=' + encodeURIComponent(o.gas.trim()));
+    if (isValidGasUrl(o.gas) && o.gas.trim() !== DEFAULT_GAS_URL) q.push('gas=' + encodeURIComponent(o.gas.trim()));
     return base + '?' + q.join('&');
   }
 
@@ -1532,6 +1540,7 @@
     adjustStat: adjustStat,
     SYNC_FORMAT: SYNC_FORMAT,
     SYNC_POLL_MS: SYNC_POLL_MS,
+    DEFAULT_GAS_URL: DEFAULT_GAS_URL,
     isValidRoomCode: isValidRoomCode,
     genRoomCode: genRoomCode,
     isValidGasUrl: isValidGasUrl,
