@@ -979,6 +979,20 @@ test('フェーズ制: 移動を終える/行動を終える、全員終わる�
   assert.equal(C.phaseInfo(s).stage, 'move');
 });
 
+test('フェーズ制: 移動フェーズ中に行動者がHP0になったら1回で次のキャラへ', () => {
+  const s = stateWith([{ name: 'A', dex: 60, hp: { cur: 10, max: 10 } }, { name: 'B', dex: 50 }]);
+  C.resetPhase(s);
+  assert.equal(C.currentActor(s).name, 'A');
+  assert.equal(C.phaseInfo(s).stage, 'move');
+  const a = C.currentActor(s);
+  a.hp.cur = 0; // 移動フェーズ中に行動不能
+  assert.equal(C.currentActor(s), null);
+  const r = C.advancePhase(s); // 1回で直接Bへ（行動フェーズを挟まない）
+  assert.ok(r.turn);
+  assert.equal(C.currentActor(s).name, 'B');
+  assert.equal(C.phaseInfo(s).stage, 'move');
+});
+
 test('フェーズ制: 自由モードでは制限なし、壁は移動コストに効く', () => {
   const s = stateWith([{ name: 'A', dex: 60, x: 1, y: 1 }]);
   s.walls = ['2,1', '2,0', '2,2'];

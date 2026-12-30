@@ -370,3 +370,11 @@ test('ツールバーのモードボタンにtitleがあり、ガイド表記が
   assert.ok(howto.includes('予告範囲'), 'マニュアルに予告範囲の説明');
   assert.ok(howto.includes('射程表示'), 'マニュアルに射程表示の説明');
 });
+
+test('最終ポリッシュ: 背景注記と2タブ警告の自動解除がある', () => {
+  const howto = read('howto.html');
+  assert.ok(howto.includes('埋め込み背景画像はPL側に表示されません（URL指定の背景は表示されます）'));
+  assert.ok(appJs.includes('clearOtherTabWarning'), 'heartbeat途絶で警告を消す');
+  assert.ok(appJs.includes('otherTabWarned'), 'ステータス警告は一度だけ');
+  assert.ok(appJs.includes('Date.now() - otherTabLastSeen >= 12000'));
+});

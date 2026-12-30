@@ -7,7 +7,7 @@
 
   var C = window.BattleCore;
   /** index.html の meta[name=app-version] とスクリプト参照の ?v= と揃える (キャッシュ対策)。 */
-  var APP_VERSION = '20261230-13';
+  var APP_VERSION = '20261230-14';
   var STORAGE_KEY = 'trpg-battle-state-v1';
   var SETTINGS_KEY = 'trpg-battle-settings-v1';
   var BACKUP_KEY = 'trpg-battle-backups-v1';
@@ -2709,10 +2709,22 @@
   }
 
   var TAB_HEARTBEAT_KEY = 'trpg-battle-tab-heartbeat-v1';
+  var otherTabLastSeen = 0;
+  var otherTabWarned = false;
   function warnOtherTab() {
+    otherTabLastSeen = Date.now();
     var box = byId('tab-warning');
     if (box) box.hidden = false;
-    showStatus('⚠ 別のタブでもこのページが開いています。両方で操作すると保存が上書きし合うため、片方を閉じてください。', true, true);
+    if (!otherTabWarned) {
+      otherTabWarned = true;
+      showStatus('⚠ 別のタブでもこのページが開いています。両方で操作すると保存が上書きし合うため、片方を閉じてください。', true, true);
+    }
+  }
+  function clearOtherTabWarning() {
+    var box = byId('tab-warning');
+    if (box) box.hidden = true;
+    otherTabWarned = false;
+    otherTabLastSeen = 0;
   }
   function tabHeartbeat() {
     if (isPL() || syncedStateActive) return;
@@ -2720,6 +2732,7 @@
       var raw = localStorage.getItem(TAB_HEARTBEAT_KEY);
       var other = raw ? JSON.parse(raw) : null;
       if (other && other.id !== tabId && Date.now() - other.t < 12000) warnOtherTab();
+      else if (otherTabWarned && Date.now() - otherTabLastSeen >= 12000) clearOtherTabWarning();
       localStorage.setItem(TAB_HEARTBEAT_KEY, JSON.stringify({ id: tabId, t: Date.now() }));
     } catch (e) { /* 検知できなくても動作は続ける */ }
   }

@@ -524,6 +524,11 @@
   function advancePhase(state) {
     var info = phaseInfo(state);
     if (info.mode !== 'phase') return { stage: info.stage, turn: nextTurn(state) };
+    // 行動者がHP0・除外などで行動不能なら、移動フェーズでも1回で次のキャラへ。
+    if (!info.actor && countInTurn(state) > 0) {
+      var skipped = nextTurn(state);
+      return { stage: state.phase.stage, turn: skipped };
+    }
     if (info.stage === 'move') {
       state.phase.stage = 'action';
       return { stage: 'action', turn: null };
